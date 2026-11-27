@@ -1395,32 +1395,34 @@ public class TN3270Session extends JPanel implements KeyListener {
 		}
 	}
 	
-
 private void processOrders(byte[] data, int offset, int initialPos) {
     int p = initialPos;
     int i = offset;
     int[] idx = { 0 };
     char c;
     int bufLen = screenModel.getSize();
-
-    // Running character attributes (SA state)
-    //byte activeColor = screenModel.getCurrentColor();
-    //byte activeHighlight = screenModel.getCurrentHighlight();
-    //byte activeCharset = screenModel.getCurrentCharset();
     
- // Running character attributes (SA state).
- // Write-type commands reset these attributes to defaults.
- byte activeColor = 0;
- byte activeHighlight = 0;
- byte activeCharset = 0;
+    // Running character attributes (SA state).
+    // Write-type commands reset these attributes to defaults.
+    byte activeColor = 0;
+    byte activeHighlight = 0;
+    byte activeCharset = 0;
 
- screenModel.setCurrentColor((byte) 0);
- screenModel.setCurrentHighlight((byte) 0);
- screenModel.setCurrentCharset((byte) 0);
+    screenModel.setCurrentColor((byte) 0);
+    screenModel.setCurrentHighlight((byte) 0);
+    screenModel.setCurrentCharset((byte) 0);
+ 
+    //True only when the immediately preceding stream item was
+    //an ordinary data character (including a null character).
+    //RA-generated characters do not count as ordinary data here.
+    boolean previousWasData = false;
 
     while (i < data.length) {
         int b = data[i++] & 0xFF;
 
+        boolean ptFollowsData = previousWasData;
+        previousWasData = false;
+        
         if (b == ORDER_SF) {
             if (i < data.length) {
                 screenModel.setAttr(p, data[i++]);
@@ -1500,20 +1502,74 @@ private void processOrders(byte[] data, int offset, int initialPos) {
             screenModel.setCursorPos(p);
 
         } else if (b == ORDER_PT) {
-            int start = p;
+            /*
+             * IBM 3270 PT behavior:
+             *
+             * If PT immediately follows an ordinary data character,
+             * null the remainder of the current field.
+             *
+             * This applies to protected AND unprotected fields.
+             *
+             * Do not null-fill when PT immediately follows another
+             * command/order sequence (SBA, IC, RA, etc.).
+             */
 
-            while (true) {
-                p = (p + 1) % bufLen;
+            if (ptFollowsData) {
 
-                if (screenModel.isFieldStart(p))
-                    continue;
+                int q = p;
 
-                if (!screenModel.isProtected(p))
-                    break;
+                // Null from the current buffer address through the
+                // end of this field, stopping before the next
+                // field attribute.
+                //
+                // The modulo handles a field that wraps around
+                // the end of the presentation space.
+                for (int n = 0; n < bufLen; n++) {
 
-                if (p == start)
-                    break;
+                    if (screenModel.isFieldStart(q))
+                        break;
+
+                    screenModel.setChar(q, '\0');
+
+                    // PT nulls reset character-level attributes.
+                    screenModel.setExtendedColor(q, (byte) 0);
+                    screenModel.setHighlight(q, (byte) 0);
+                    screenModel.setCharset(q, (byte) 0);
+
+                    q = (q + 1) % bufLen;
+                }
             }
+
+            /*
+             * Now advance to the first character position of
+             * the next unprotected field.
+             *
+             * IBM specifies that the search stops at the end
+             * of the buffer. If no unprotected field is found,
+             * the buffer address becomes zero.
+             */
+
+            boolean found = false;
+
+            for (int n = 0; n < bufLen; n++) {
+
+                if (p >= bufLen)
+                    break;
+
+                if (screenModel.isFieldStart(p)
+                        && !screenModel.isProtected(p)) {
+
+                    // Skip the field attribute byte.
+                    p = (p + 1) % bufLen;
+                    found = true;
+                    break;
+                }
+
+                p++;
+            }
+
+            if (!found)
+                p = 0;
 
         } else if (b == ORDER_RA) {
             if (i + 1 < data.length) {
@@ -1610,6 +1666,8 @@ private void processOrders(byte[] data, int offset, int initialPos) {
                 screenModel.setCharset(p, CHARSET_APL);
 
                 p = (p + 1) % bufLen;
+                
+                previousWasData = true;
             }
 
         } else {
@@ -1629,632 +1687,18 @@ private void processOrders(byte[] data, int offset, int initialPos) {
             screenModel.setCharset(p, activeCharset);
 
             p = (p + 1) % bufLen;
+            
+            previousWasData = true;
         }
     }
 }
 
+private byte normalizeColor(byte raw) {
+	if (raw >= (byte) 0xF1 && raw <= (byte) 0xF7)
+		return (byte) (raw - 0xF0);
+	return raw;
+}
 	
-	private void processOrdersOlder(byte[] data, int offset, int initialPos) {
-        int p = initialPos; // FIX: Use passed initial position
-        int i = offset;
-        int[] idx = { 0 };
-        char c;
-        int bufLen = screenModel.getSize();
-        
-        // Initialize persistent stream state across the entire data stream pass
-        byte activeColor = screenModel.getCurrentColor();
-        byte activeHighlight = screenModel.getCurrentHighlight();
-        byte activeCharset = screenModel.getCurrentCharset();
-
-        while (i < data.length) {
-            int b = data[i++] & 0xFF;
-
-            if (b == ORDER_SF) {
-                if (i < data.length) {
-                    screenModel.setAttr(p, data[i++]);
-                    screenModel.setChar(p, ' ');
-                    screenModel.setExtendedColor(p, (byte) 0);
-                    screenModel.setHighlight(p, (byte) 0);
-                    screenModel.setCharset(p, (byte) 0); // Reset for field start
-                    
-                    // Preserve active stream state across plain SF boundaries
-                    screenModel.setCurrentColor(activeColor);
-                    screenModel.setCurrentHighlight(activeHighlight);
-                    screenModel.setCurrentCharset(activeCharset);
-
-                    p = (p + 1) % bufLen;
-                }
-            } else if (b == ORDER_SFE) {
-                if (i < data.length) {
-                    int count = data[i++] & 0xFF;
-                    byte a = 0;
-                    byte col = activeColor;        // Default to current active stream color
-                    byte hl = activeHighlight;    // Default to current active stream highlight
-                    byte cs = activeCharset;      // Default to current active stream charset
-                    
-                    boolean hasCol = false;
-                    boolean hasHl = false;
-                    boolean hasCs = false;
-
-                    for (int k = 0; k < count; k++) {
-                        if (i + 1 >= data.length)
-                            break;
-                        int t = data[i++] & 0xFF;
-                        int v = data[i++] & 0xFF;
-
-                        if (t == ATTR_FIELD)
-                            a = (byte) v;
-                        else if (t == ATTR_FOREGROUND) {
-                            byte normalized = normalizeColor((byte) v);
-                            if (normalized != 0) {
-                                col = normalized;
-                                hasCol = true;
-                            }
-                        } else if (t == ATTR_HIGHLIGHTING) {
-                            if (v != 0) {
-                                hl = (byte) v;
-                                hasHl = true;
-                            }
-                        } else if (t == ATTR_CHAR_SET) {
-                            if (v != 0) {
-                                cs = (byte) v; // Capture Charset
-                                hasCs = true;
-                            }
-                        }
-                    }
-                    
-                    // Apply attributes to the field attribute cell p
-                    screenModel.setChar(p, ' ');
-                    screenModel.setAttr(p, a);
-                    screenModel.setExtendedColor(p, col);
-                    screenModel.setHighlight(p, hl);
-                    screenModel.setCharset(p, cs);
-
-                    // FIX: SFE defines the field's attributes locally, but must NOT 
-                    // clobber the global stream-level active color or highlight state.
-                    // Leave stream color/highlight isolation strictly to SA orders.
-                    if (hasCs) {
-                        activeCharset = cs;
-                        screenModel.setCurrentCharset(cs);
-                    }
-                    
-                    p = (p + 1) % bufLen;
-                }
-            } else if (b == ORDER_SBA) {
-                if (i + 1 < data.length) {
-                    p = decode3270Address(data[i], data[i + 1]);
-                    i += 2;
-                }
-            } else if (b == ORDER_IC) {
-                screenModel.setCursorPos(p);
-            } else if (b == ORDER_PT) { // Program Tab (0x05)
-                int start = p;
-                while (true) {
-                    p = (p + 1) % bufLen;
-                    if (screenModel.isFieldStart(p))
-                        continue;
-                    if (!screenModel.isProtected(p))
-                        break; // Found unprotected
-                    if (p == start)
-                        break; // Loop safety
-                }
-            } else if (b == ORDER_RA) {
-                if (i + 1 < data.length) {          // was: i + 2 < data.length
-                    int end = decode3270Address(data[i], data[i + 1]);
-                    idx[0] = i + 2;
-                    c = fetchDisplayChar(data, idx); // Checks for GE
-                    i = idx[0];
-
-                    while (p != end) {
-                        screenModel.setChar(p, c);
-                        screenModel.setAttr(p, (byte) 0);
-                        screenModel.setExtendedColor(p, activeColor);
-                        screenModel.setHighlight(p, activeHighlight);
-                        screenModel.setCharset(p, activeCharset);
-                        
-                        p = (p + 1) % bufLen;
-                    }
-                }
-            } else if (b == ORDER_EUA) {
-                if (i + 1 < data.length) {
-                    int end = decode3270Address(data[i], data[i + 1]);
-                    i += 2;
-                    if (p == end) {
-                        for (int k = 0; k < bufLen; k++) {
-                            if (!screenModel.isProtected(k) && !screenModel.isFieldStart(k)) {
-                                screenModel.setChar(k, '\0');
-                                screenModel.setExtendedColor(k, (byte) 0);
-                                screenModel.setHighlight(k, (byte) 0);
-                            }
-                        }
-                    } else {
-                        while (p != end) {
-                            if (!screenModel.isProtected(p) && !screenModel.isFieldStart(p)) {
-                                screenModel.setChar(p, '\0');
-                                screenModel.setExtendedColor(p, (byte) 0);
-                                screenModel.setHighlight(p, (byte) 0);
-                                screenModel.setCharset(p, (byte) 0);
-                            }
-                            p = (p + 1) % bufLen;
-                        }
-                    }
-                }
-            } else if (b == ORDER_SA) {
-                if (i + 1 < data.length) {
-                    int t = data[i++] & 0xFF;
-                    byte v = data[i++];
-
-                    if (t == ATTR_FOREGROUND) {
-                        activeColor = normalizeColor(v);
-                        screenModel.setCurrentColor(activeColor);
-                    } else if (t == ATTR_HIGHLIGHTING) {
-                        activeHighlight = v;
-                        screenModel.setCurrentHighlight(activeHighlight);
-                    } else if (t == ATTR_CHAR_SET) {
-                        activeCharset = v;
-                        screenModel.setCurrentCharset(activeCharset);
-                    }
-                    else if (t == ATTR_FIELD) {
-                        if (v == 0x00) {
-                            activeColor = 0;
-                            activeHighlight = 0;
-                            activeCharset = 0;
-                            // Reset all
-                            screenModel.setCurrentColor((byte) 0);
-                            screenModel.setCurrentHighlight((byte) 0);
-                            screenModel.setCurrentCharset((byte) 0);
-                        }
-                    }
-                }
-            } else if (b == ORDER_GE) {
-                // Graphic Escape (0x08) - Single Character Override
-                if (i < data.length) {
-                    byte val = data[i++];
-
-                    if ((val & 0xFF) == 0x4F) {
-                        c = '|';
-                    } else {
-                        c = EBCDIC_TO_APL[val & 0xFF];
-                    }
-
-                    screenModel.setChar(p, c);
-                    screenModel.setAttr(p, (byte) 0);
-                    screenModel.setExtendedColor(p, activeColor);
-                    screenModel.setHighlight(p, activeHighlight);
-                    screenModel.setCharset(p, CHARSET_APL);
-
-                    p = (p + 1) % bufLen;
-                }
-            } else {
-                if ((b & 0xFF) == 0x4F) {
-                    c = '|';
-                } else {
-                    if ((activeCharset & 0xFF) == (CHARSET_APL & 0xFF)) {
-                        // Use APL Table
-                        c = EBCDIC_TO_APL[b & 0xFF];
-                    } else {
-                        // Use Standard Table
-                        c = EBCDIC_TO_ASCII[b & 0xFF];
-                    }
-                }
-
-                screenModel.setChar(p, c);
-                screenModel.setAttr(p, (byte) 0);
-                screenModel.setExtendedColor(p, activeColor);
-                screenModel.setHighlight(p, activeHighlight);
-                screenModel.setCharset(p, activeCharset);
-
-                p = (p + 1) % bufLen;
-            }
-        }
-    }
-
-	private void processOrdersYes(byte[] data, int offset, int initialPos) {
-		int p = initialPos; // FIX: Use passed initial position
-		int i = offset;
-		int[] idx = { 0 };
-		char c;
-		int bufLen = screenModel.getSize();
-
-		// Reset state at start of Write/Erase Write
-		//screenModel.setCurrentColor((byte) 0);
-		//screenModel.setCurrentHighlight((byte) 0);
-		//screenModel.setCurrentCharset((byte) 0); // Default Charset: 0 = Standard, 1 = APL
-		
-		// Initialize persistent stream state across the entire data stream pass
-		byte activeColor = screenModel.getCurrentColor();
-		byte activeHighlight = screenModel.getCurrentHighlight();
-		byte activeCharset = screenModel.getCurrentCharset();
-
-		while (i < data.length) {
-			int b = data[i++] & 0xFF;
-
-			if (b == ORDER_SF) {
-				if (i < data.length) {
-					screenModel.setAttr(p, data[i++]);
-					screenModel.setChar(p, ' ');
-					screenModel.setExtendedColor(p, (byte) 0);
-					screenModel.setHighlight(p, (byte) 0);
-					screenModel.setCharset(p, (byte) 0); // Reset for field start
-
-					// SF resets currents
-					//screenModel.setCurrentColor((byte) 0);
-					//screenModel.setCurrentHighlight((byte) 0);
-					//screenModel.setCurrentCharset((byte) 0);
-					
-					// Preserve active stream state across plain SF boundaries
-					screenModel.setCurrentColor(activeColor);
-					screenModel.setCurrentHighlight(activeHighlight);
-					screenModel.setCurrentCharset(activeCharset);
-
-					p = (p + 1) % bufLen;
-				}
-			} else if (b == ORDER_SFE) {
-				if (i < data.length) {
-					int count = data[i++] & 0xFF;
-					//byte a = 0, col = 0, hl = 0, cs = 0;
-					byte a = 0;
-			        byte col = activeColor;       // Default to current active stream color
-			        byte hl = activeHighlight;    // Default to current active stream highlight
-			        byte cs = activeCharset;      // Default to current active stream charset
-			        
-					boolean hasCol = false;
-					boolean hasHl = false;
-					boolean hasCs = false;
-
-					// SFE resets currents logic? Usually yes for the field.
-					//screenModel.setCurrentColor((byte) 0);
-					//screenModel.setCurrentHighlight((byte) 0);
-					//screenModel.setCurrentCharset((byte) 0);
-
-					for (int k = 0; k < count; k++) {
-						if (i + 1 >= data.length)
-							break;
-						int t = data[i++] & 0xFF;
-						int v = data[i++] & 0xFF;
-
-						// if (t == ATTR_FIELD || t == 0xC0)
-						if (t == ATTR_FIELD)
-							a = (byte) v;
-						else if (t == ATTR_FOREGROUND) {
-							//col = normalizeColor((byte) v);
-							byte normalized = normalizeColor((byte) v);
-							// If the host sends 0x00 (default color), preserve active color instead of wiping it
-			                if (normalized != 0) {
-			                    col = normalized;
-			                    hasCol = true;
-			                }
-							//hasCol = true;
-						} else if (t == ATTR_HIGHLIGHTING) {
-							if (v != 0) {
-								hl = (byte) v;
-								hasHl = true;
-							}
-						} else if (t == ATTR_CHAR_SET) {
-							if (v != 0) {
-								cs = (byte) v; // Capture Charset
-								hasCs = true;
-							}
-						}
-					}
-					
-					// Apply attributes to the field attribute cell p
-			        screenModel.setChar(p, ' ');
-			        screenModel.setAttr(p, a);
-			        screenModel.setExtendedColor(p, col);
-			        screenModel.setHighlight(p, hl);
-			        screenModel.setCharset(p, cs);
-
-					//screenModel.setChar(p, ' ');
-					//screenModel.setAttr(p, a);
-					//screenModel.setExtendedColor(p, col);
-					//screenModel.setHighlight(p, hl);
-					//screenModel.setCharset(p, cs);
-					//screenModel.setExtendedColor(p, hasCol ? col : activeColor);
-			        //screenModel.setHighlight(p, hasHl ? hl : activeHighlight);
-			        //screenModel.setCharset(p, hasCs ? cs : activeCharset);
-					
-			        // Character set from the SFE becomes current for following data.
-			        // Color is intentionally NOT propagated (avoids the earlier bleed bug).
-			        //screenModel.setCurrentCharset(cs);
-					
-					// Update persistent active stream state if specified in SFE
-					// ONLY persist the charset for APL/box-drawing. 
-					// Leave color and highlight isolation to SA orders, matching original intent.
-					
-					if (hasCs) {
-						activeCharset = cs;
-						screenModel.setCurrentCharset(cs);
-					}
-					/*
-					if (col != 0) {
-						activeColor = col;
-						screenModel.setCurrentColor(col);
-					}
-					if (hl != 0) {
-						activeHighlight = hl;
-						screenModel.setCurrentHighlight(hl);
-					}
-					*/
-					// Update persistent active stream state for this field.
-                    // Unconditional assignment ensures that fields omitting color/highlight 
-                    // correctly reset to 0 (default), stopping bleed into subsequent fields.
-                    //activeCharset = cs;
-                    //screenModel.setCurrentCharset(cs);
-
-                    //activeColor = col;
-                    //screenModel.setCurrentColor(col);
-
-                    //activeHighlight = hl;
-                    //screenModel.setCurrentHighlight(hl);
-					
-					// Apply field-specific extended attributes for position p ONLY.
-                    // Do not allow local unassigned SFE attributes to bleed into global active stream defaults.
-                    if (hasCol) {
-                            activeColor = col;
-                            screenModel.setCurrentColor(col);
-                    //} else {
-                    //        activeColor = 0;
-                    //        screenModel.setCurrentColor((byte) 0);
-                    }
-
-                    if (hasHl) {
-                            activeHighlight = hl;
-                            screenModel.setCurrentHighlight(hl);
-                    //} else {
-                    //        activeHighlight = 0;
-                    //        screenModel.setCurrentHighlight((byte) 0);
-                    }
-			        
-					/*
-					 * if (p == 562 || p == 642 || p == 722 || p == 882 || p == 561 || p == 641 || p
-					 * == 721 || p == 881) {
-					 * System.out.println(String.format("SFE at p=%d: col=%d hl=%d cs=%d", p, col,
-					 * hl, cs)); }
-					 */
-					// DO NOT propagate SFE attributes to subsequent text!
-					// The field attribute itself has the color, but characters after it
-					// start with currentColor=0 and get their colors from SA orders.
-					// REMOVED lines that were propagating col/hl/cs to currentColor/etc.
-					// This was causing the first character after a field to inherit the
-					// field color instead of waiting for its own SA color order.
-
-					// Propagate SFE attributes to subsequent text
-					/*
-					 * Nope, don't do this: if (col != 0) screenModel.setCurrentColor(col); if (hl
-					 * != 0) screenModel.setCurrentHighlight(hl); if (cs != 0)
-					 * screenModel.setCurrentCharset(cs);
-					 */
-					// if (p > 550 && p < 570) System.out.println(String.format("TN3270: (SFE)
-					// Stored extColor at p=%d: %d", p, screenModel.getExtendedColor(p) & 0xFF));
-					p = (p + 1) % bufLen;
-				}
-			} else if (b == ORDER_SBA) {
-				if (i + 1 < data.length) {
-					p = decode3270Address(data[i], data[i + 1]);
-					i += 2;
-				}
-			} else if (b == ORDER_IC) {
-				screenModel.setCursorPos(p);
-			} else if (b == ORDER_PT) { // Program Tab (0x05)
-				// Advance to next unprotected field, or insert nulls if in field?
-				// Standard: Advance to first char of next unprotected field.
-				// Simplified implementation:
-				int start = p;
-				while (true) {
-					p = (p + 1) % bufLen;
-					if (screenModel.isFieldStart(p))
-						continue;
-					if (!screenModel.isProtected(p))
-						break; // Found unprotected
-					if (p == start)
-						break; // Loop safety
-				}
-			} else if (b == ORDER_RA) {
-				//if (i + 2 < data.length) {
-				if (i + 1 < data.length) {          // was: i + 2 < data.length
-					int end = decode3270Address(data[i], data[i + 1]);
-					idx[0] = i + 2;
-					// Note: RA might need to respect GE order if present?
-					// Standard RA usually repeats a single byte.
-					// If the byte is following GE (0x08), handle it.
-					// But usually RA repeats the byte AS IS.
-					// The attributes (Color/Charset) applied are the CURRENT ones.
-					c = fetchDisplayChar(data, idx); // Checks for GE
-					i = idx[0];
-
-					while (p != end) {
-						screenModel.setChar(p, c);
-						screenModel.setAttr(p, (byte) 0);
-						//screenModel.setExtendedColor(p, screenModel.getCurrentColor());
-						//screenModel.setHighlight(p, screenModel.getCurrentHighlight());
-						//screenModel.setCharset(p, screenModel.getCurrentCharset());
-						screenModel.setExtendedColor(p, activeColor);
-						screenModel.setHighlight(p, activeHighlight);
-						screenModel.setCharset(p, activeCharset);
-						
-						// if (p > 550 && p < 570) System.out.println(String.format("TN3270: (RA) Stored
-						// extColor at p=%d: %d", p, screenModel.getExtendedColor(p) & 0xFF));
-						p = (p + 1) % bufLen;
-					}
-				}
-			} else if (b == ORDER_EUA) {
-				//
-				// Regression alert: It this section of code is removed,
-				// we will see instances where the PF Retrieve key returns
-				// the command text preceded by 3 bytes of junk.
-				// So, make sure this block of code does not get lost in the shuffle.
-				//
-				if (i + 1 < data.length) {
-					int end = decode3270Address(data[i], data[i + 1]);
-					i += 2;
-					if (p == end) {
-						for (int k = 0; k < bufLen; k++) {
-							if (!screenModel.isProtected(k) && !screenModel.isFieldStart(k)) {
-								screenModel.setChar(k, '\0');
-								screenModel.setExtendedColor(k, (byte) 0);
-								screenModel.setHighlight(k, (byte) 0);
-								// screenModel.setCharset(p, (byte) 0); // We probably need this
-							}
-						}
-					} else {
-						while (p != end) {
-							if (!screenModel.isProtected(p) && !screenModel.isFieldStart(p)) {
-								screenModel.setChar(p, '\0');
-								screenModel.setExtendedColor(p, (byte) 0);
-								screenModel.setHighlight(p, (byte) 0);
-								screenModel.setCharset(p, (byte) 0); // We probably need this
-							}
-							p = (p + 1) % bufLen;
-						}
-					}
-					// if (p > 550 && p < 570) System.out.println(String.format("TN3270: (EUA)
-					// Stored extColor at p=%d: %d", p, screenModel.getExtendedColor(p) & 0xFF));
-				}
-			} else if (b == ORDER_SA) {
-				if (i + 1 < data.length) {
-					int t = data[i++] & 0xFF;
-					byte v = data[i++];
-
-					if (t == ATTR_FOREGROUND) {
-						activeColor = normalizeColor(v);
-						//screenModel.setCurrentColor(normalizeColor(v));
-						screenModel.setCurrentColor(activeColor);
-					} else if (t == ATTR_HIGHLIGHTING) {
-						activeHighlight = v;
-						//screenModel.setCurrentHighlight(v);
-						screenModel.setCurrentHighlight(activeHighlight);
-					} else if (t == ATTR_CHAR_SET) {
-						activeCharset = v;
-						//screenModel.setCurrentCharset(v);
-						screenModel.setCurrentCharset(activeCharset);
-					//System.out.printf("SA CHARSET → %02X  (pencil now %02X)%n",
-				    //        v & 0xFF, screenModel.getCurrentCharset() & 0xFF);    //new
-					}
-					else if (t == ATTR_FIELD) {
-						if (v == 0x00) {
-							activeColor = 0;
-							activeHighlight = 0;
-							activeCharset = 0;
-							// Reset all
-							screenModel.setCurrentColor((byte) 0);
-							screenModel.setCurrentHighlight((byte) 0);
-							screenModel.setCurrentCharset((byte) 0);
-						}
-					}
-				}
-			} else if (b == ORDER_GE) {
-				// Graphic Escape (0x08) - Single Character Override
-				if (i < data.length) {
-					byte val = data[i++];
-
-					// STRATEGY: Store the raw EBCDIC->ASCII mapping (Pipe |).
-					// We do NOT use the EBCDIC_TO_APL table here if it returns Unicode box chars.
-					// We want to store simple '|' (0x7C).
-
-					if ((val & 0xFF) == 0x4F) {
-						c = '|';
-					} else {
-						c = EBCDIC_TO_APL[val & 0xFF];
-					}
-
-					screenModel.setChar(p, c);
-					screenModel.setAttr(p, (byte) 0);
-					//screenModel.setExtendedColor(p, screenModel.getCurrentColor());
-					//screenModel.setHighlight(p, screenModel.getCurrentHighlight());
-					//screenModel.setCharset(p, CHARSET_APL);
-					screenModel.setExtendedColor(p, activeColor);
-					screenModel.setHighlight(p, activeHighlight);
-					screenModel.setCharset(p, CHARSET_APL);
-
-					//
-					// Sadly, CMS PIPELINES does not use GE for the vertical bar characters,
-					// so it's difficult to force them to display "taller" than usual. For
-					// now, we just let them be.
-					//
-
-					// if (p > 550 && p < 570) System.out.println(String.format("TN3270: (GE) Stored
-					// extColor at p=%d: %d", p, screenModel.getExtendedColor(p) & 0xFF));
-
-					p = (p + 1) % bufLen;
-				}
-			} else {
-				// Standard Character
-				//byte currentCS = screenModel.getCurrentCharset();
-				
-				//if ((b & 0xFF) == 0x85) {
-				    //System.out.printf("0x85 at pos %d  currentCS=%02X  → %s%n",
-				    //        p, currentCS & 0xFF,
-				    //        (currentCS == CHARSET_APL) ? "APL" : "BASE");
-				  //  System.out.printf("DATA 85 at pos %d  pencil=%02X  APL? %b%n",
-				  //          p, currentCS & 0xFF, currentCS == CHARSET_APL);
-				  //  char ch = screenModel.getChar(319);
-				  //  System.out.printf("Buffer[319] = U+%04X '%c'%n", (int)ch, ch);
-				//}
-
-				// Even if we are in APL mode (currentCS == APL),
-				// if the byte is 0x4F, store it as '|'.
-				if ((b & 0xFF) == 0x4F) {
-					c = '|';
-				} else {
-					if ((activeCharset & 0xFF) == (CHARSET_APL & 0xFF)) {
-					//if ((currentCS & 0xFF) == (CHARSET_APL & 0xFF)) {
-						// Use APL Table
-						c = EBCDIC_TO_APL[b & 0xFF];
-					} else {
-						// Use Standard Table
-						c = EBCDIC_TO_ASCII[b & 0xFF];
-						//if (c == '\0')
-						//	c = ' ';
-					}
-				}
-				
-				// After the normal translation to 'c':
-				//if ((b & 0xFF) == 0x85 && c == 'e') {
-				    // Only promote to a vertical bar when this looks like a
-				    // protected/numeric box-drawing cell (the MULTITYPE pattern).
-				//    int fs = screenModel.findFieldStart(p);
-				//    if (fs >= 0) {
-				//        byte a = screenModel.getAttr(fs);
-				//        boolean prot    = (a & 0x20) != 0;
-				//        boolean numeric = (a & 0x10) != 0;
-				//        if (prot && numeric) {
-				//            c = '\u2502';
-				//        }
-				//    }
-				//}
-
-				screenModel.setChar(p, c);
-				screenModel.setAttr(p, (byte) 0);
-				//screenModel.setExtendedColor(p, screenModel.getCurrentColor());
-				//screenModel.setHighlight(p, screenModel.getCurrentHighlight());
-				//screenModel.setCharset(p, currentCS);
-				screenModel.setExtendedColor(p, activeColor);
-				screenModel.setHighlight(p, activeHighlight);
-				screenModel.setCharset(p, activeCharset);
-				/*
-				 * if (p == 562 || p == 642 || p == 722 || p == 882) {
-				 * System.out.println(String.
-				 * format("Writing char 0x%02X at p=%d with currentColor=%d", b & 0xFF, p,
-				 * screenModel.getCurrentColor())); }
-				 */
-				// if (p > 550 && p < 570) System.out.println(String.format("TN3270: ('%c')
-				// Stored extColor at p=%d: %d", c, p, screenModel.getExtendedColor(p) & 0xFF));
-
-				p = (p + 1) % bufLen;
-			}
-			// System.out.println(String.format("TN3270: Stored extColor at p=%d: %d", p,
-			// screenModel.getExtendedColor(p) & 0xFF));
-		}
-	}
-
-	private byte normalizeColor(byte raw) {
-		if (raw >= (byte) 0xF1 && raw <= (byte) 0xF7)
-			return (byte) (raw - 0xF0);
-		return raw;
-	}
-	
-
 private void sendReadBuffer() {
     try {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
@@ -2406,7 +1850,6 @@ private void sendReadBuffer() {
         e.printStackTrace();
     }
 }
-
 
 	private void sendReadBufferOlder() {
 		try {
