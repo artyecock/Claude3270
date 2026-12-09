@@ -26,14 +26,14 @@
 ### Terminal Emulation
 - **TN3270E** protocol with full RFC 2355 negotiation — BIND-IMAGE, RESPONSES, SCS-CTL-CODES functions
 - **TLS / SSL** connections supported out of the box
-- Models: **3278-2, 3278-3, 3278-4, 3278-5, 3279-2, 3279-3, 3290** (160×62 / DYNAMIC)
+- Models: **3278-2, 3278-3, 3278-4, 3278-5, 3279-2, 3279-3, 3290** (62x160 / DYNAMIC)
 - 3270 extended attributes: color, highlighting, character set (including APL `0xF1`)
 - Correct **EAU**, **WCC Reset**, **PT wrap-around**, **insert mode** boundary handling per GA23-0059
 - **Multi-session tile view** — open multiple independent sessions in one window
 
 ### File Transfer
 - **IND$FILE upload and download** — transfer directly to/from the **clipboard** (no intermediate local file needed)
-- Works against z/OS TSO and z/VM CMS using the standard IND$FILE protocol
+- Works with z/OS TSO and z/VM CMS using the standard IND$FILE protocol
 - **zLinux 3215 console transfer** — clientless upload/download to a zLinux guest running in 3215 console mode; no IND$FILE agent required on the guest; uses a Base64 + ACK flow-control shell protocol driven entirely from the emulator
 - Auto-detects host type from the filename in the transfer dialog: TSO datasets (`USER.DATA.PDS(MEMBER)`), CMS files (`PROFILE EXEC A`), and Linux paths (`/home/user/file` or `./script.sh`) are routed automatically to the correct transfer method
 
@@ -51,6 +51,11 @@
 - Right-click context menu: **Ask AI**, **Copy**, **Paste**, **IND$FILE** without leaving the keyboard
 - Font size adjustment live during session
 - **Data stream debugger** and scroll-back session recorder
+- Click "grid" symbol in the session tab to gather all sessions into a "tiled view"
+- Double-click a tab to "tear off" a session into its own window, click "down slanted arrow" in the session tab to re-integrate session into tile view
+- On MacOS, use Command + (plus) and Command - (minus) to grow/shrink window
+- On Windows, use Cntrl + and Cntrl -
+- Debug mode enables Page Scrolling (forward and reverse) using PF19/PF20; much like PF7/PF8, but for entire session (useful for z/Linux 3215 consoles)
 
 ### Supported Hosts
 Tested and working with:
@@ -164,7 +169,7 @@ See [`src/build.txt`](src/build.txt) for DMG, MSI, and Linux DEB instructions.
 
 ## Project Background
 
-When my favourite commercial TN3270 emulator stopped working for several of my target hosts, I
+When my favorite commercial TN3270 emulator stopped working for several of my target hosts, I
 started looking for a macOS replacement. Finding nothing that quite fit, I began a conversation
 with Claude.ai to explore whether a usable emulator could be built quickly in Java.
 
