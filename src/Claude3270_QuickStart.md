@@ -18,31 +18,34 @@ git clone https://github.com/artyecock/Claude3270.git
 cd Claude3270/src
 ```
 
-### 2. Compile the Source
-Compile all Java source files into the current directory.
+### 2. Build
+
+The easiest way is to run the included build script. It compiles all source, builds the JAR, and produces a platform-appropriate app bundle in one step:
+
+**macOS / Linux:**
+```bash
+bash compile.sh
+```
+
+**Windows (Command Prompt):**
+```bat
+compile.bat
+```
+
+Or manually, if you prefer:
 
 > **Note:** `com/tn3270/**/*.java` does **not** work on macOS (Bash 3.2 has no globstar).
 > Use `find` instead — it works on macOS, Linux, and Windows Git Bash.
 
 ```bash
 find com/tn3270 -name '*.java' | xargs javac -d .
-```
-
-### 3. Build the JAR
-Package the compiled classes into an executable JAR file.
-
-```bash
 jar cvfm TN3270.jar manifest.txt com
-```
-
-### 4. Run Directly (optional)
-You can run the emulator straight from the JAR without packaging:
-
-```bash
 java -jar TN3270.jar
 ```
 
-### 5. Create a Distributable App (optional)
+See [`build.txt`](build.txt) for DMG, MSI, Linux DEB, and other packaging options.
+
+### 3. Create a Distributable App (optional)
 
 Copy the JAR into the clean input folder (source files are excluded from the bundle):
 
@@ -122,9 +125,42 @@ java -jar TN3270.jar
 ### 9. Try the "Magic" Features
 1.  **Connect** to your mainframe (TSO or CMS).
 2.  Use the mouse to select an error message on the screen, and right click to open the AI Chat window.
-    -or- 
+    -or-
     **Open the AI Chat** (`View` -> `Show Keyboard/AI` or `Edit` -> `Ask AI`), or select the "Ask AI" icon from the ribbon bar.
 3.  **Attach a File:** Click the **Attach Host File** button in the AI window.
     *   Enter a dataset name (e.g., `USER.SOURCE(MYPROG)`).
     *   The emulator will auto-detect the OS, download the code, check for binary garbage, and feed it to the AI.
 4.  **Save Code:** Ask the AI to write a REXX script. Click the **Save to Host** button inside the AI's response bubble to upload it directly to the mainframe.
+
+---
+
+### File Transfer — Host Type Detection
+
+The file transfer dialog (`Edit` → `IND$FILE Transfer`) automatically routes to the right transfer method based on what you type in the **Host File** field — no need to change any settings:
+
+| What you type | Detected as | Transfer method |
+|---|---|---|
+| `USER.DATA.PDS(MEMBER)` | z/OS TSO | Standard IND$FILE |
+| `PROFILE EXEC A` | z/VM CMS | Standard IND$FILE |
+| `/home/user/script.sh` | zLinux | Console Base64 transfer |
+| `./myfile.txt` | zLinux | Console Base64 transfer |
+
+#### zLinux 3215 Console Transfer
+
+When a Linux-style path is detected, the emulator bypasses IND$FILE entirely and uses a **clientless shell-based protocol** that works over the 3215 console without any agent software on the guest:
+
+**Upload (clipboard → Linux file):**
+1. The emulator sends a small POSIX shell `rx()` function to the console
+2. Data is Base64-encoded (URL-safe variant to avoid EBCDIC translation issues) and sent in 76-character chunks
+3. Each chunk is acknowledged by the guest (`ACK`*n*) before the next is sent
+4. After all chunks arrive, the emulator sends a decode pipeline: `cat file.b64 | tr '_-' '/+' | base64 -d > targetfile`
+
+**Download (Linux file → clipboard):**
+1. The emulator sends `base64 -w 76 filename | tr '/+' '_-' > tmp` to encode the file
+2. A shell script splits the encoded file into 10-line chunks and sends them one at a time, waiting for `ACK` between each
+3. The emulator screen-scrapes each chunk from the 3215 console display, reassembles the Base64, and decodes to bytes
+
+**Requirements on the guest:**
+- A POSIX shell (`sh`, `bash`, `dash`, or BusyBox)
+- `base64`, `split`, `cat`, `tr`, `rm` (all present in any standard Linux distribution)
+- The 3215 console session must be at a shell prompt before initiating a transfer

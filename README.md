@@ -27,14 +27,15 @@
 - **TN3270E** protocol with full RFC 2355 negotiation — BIND-IMAGE, RESPONSES, SCS-CTL-CODES functions
 - **TLS / SSL** connections supported out of the box
 - Models: **3278-2, 3278-3, 3278-4, 3278-5, 3279-2, 3279-3, 3290** (160×62 / DYNAMIC)
-- 3270 extended attributes: colour, highlighting, character set (including APL `0xF1`)
+- 3270 extended attributes: color, highlighting, character set (including APL `0xF1`)
 - Correct **EAU**, **WCC Reset**, **PT wrap-around**, **insert mode** boundary handling per GA23-0059
 - **Multi-session tile view** — open multiple independent sessions in one window
 
 ### File Transfer
 - **IND$FILE upload and download** — transfer directly to/from the **clipboard** (no intermediate local file needed)
-- Works against z/OS TSO and z/VM CMS
-- Auto-detects host OS to choose the right IND$FILE invocation
+- Works against z/OS TSO and z/VM CMS using the standard IND$FILE protocol
+- **zLinux 3215 console transfer** — clientless upload/download to a zLinux guest running in 3215 console mode; no IND$FILE agent required on the guest; uses a Base64 + ACK flow-control shell protocol driven entirely from the emulator
+- Auto-detects host type from the filename in the transfer dialog: TSO datasets (`USER.DATA.PDS(MEMBER)`), CMS files (`PROFILE EXEC A`), and Linux paths (`/home/user/file` or `./script.sh`) are routed automatically to the correct transfer method
 
 ### AI Assistant
 - **Inline AI chat panel** — ask questions about what's on the screen without leaving the emulator
@@ -46,16 +47,17 @@
 ### UI & UX
 - Ribbon toolbar with one-click access to common functions
 - Programmable function key bar (F1–F24, PA1–PA3, Clear, Reset, etc.)
-- Multiple colour schemes — green, white, amber, Solarized, and more; per-model defaults (3290 defaults to amber)
+- Multiple color schemes — green, white, amber, Solarized, and more; per-model defaults (3290 defaults to amber)
 - Right-click context menu: **Ask AI**, **Copy**, **Paste**, **IND$FILE** without leaving the keyboard
 - Font size adjustment live during session
 - **Data stream debugger** and scroll-back session recorder
 
 ### Supported Hosts
-Tested and working against:
+Tested and working with:
 - **IBM z/OS** — TSO, ISPF, VTAM applications
 - **IBM z/VM** — CMS, XEDIT, CP console
 - **IBM OSA ICC** (Integrated Console Controller) consoles
+- **zLinux** — guests connected via z/VM 3215 console (file transfer only)
 
 ---
 
@@ -71,23 +73,30 @@ git clone https://github.com/artyecock/Claude3270.git
 cd Claude3270/src
 ```
 
-### 2. Compile
+### 2. Compile, Build, and Package
+
+The quickest path is the provided build script — it compiles, builds the JAR, and produces a platform-appropriate app bundle in one step:
+
+**macOS / Linux:**
 ```bash
-# Note: com/tn3270/**/*.java does NOT work on macOS (Bash 3.2 has no globstar)
+bash compile.sh
+```
+
+**Windows (Command Prompt):**
+```bat
+compile.bat
+```
+
+Or manually:
+```bash
 find com/tn3270 -name '*.java' | xargs javac -d .
-```
-
-### 3. Build the JAR
-```bash
 jar cvfm TN3270.jar manifest.txt com
-```
-
-### 4. Run
-```bash
 java -jar TN3270.jar
 ```
 
-### 5. Connect
+See [`src/build.txt`](src/build.txt) for DMG, MSI, Linux DEB, and other packaging options.
+
+### 3. Connect
 1. Enter a hostname and port in the connection bar (default port **23** for Telnet, **992** for TLS)
 2. Select your terminal model (3278-2 is the most compatible default)
 3. Press **Connect**
@@ -165,7 +174,7 @@ underdocumented IND$FILE file transfer protocol — into Java, and to interpret 
 enough to produce a working implementation.
 
 The development became a multi-AI collaboration:
-- **Claude.ai** — primary architecture and protocol implementation; translated 45-year-old Assembler
+- **Claude** — primary architecture and protocol implementation; translated 45-year-old Assembler
 - **ChatGPT** — tcpdump analysis and protocol troubleshooting
 - **Google Gemini** — UI polish and layout
 - **IBM Bob** — protocol conformance (GA23-0059), code cleanup, and documentation
