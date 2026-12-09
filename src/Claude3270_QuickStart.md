@@ -19,26 +19,64 @@ cd Claude3270/src
 ```
 
 ### 2. Compile the Source
-Create an output directory for the class files and compile the Java code.
+Compile all Java source files into the current directory.
+
+> **Note:** `com/tn3270/**/*.java` does **not** work on macOS (Bash 3.2 has no globstar).
+> Use `find` instead — it works on macOS, Linux, and Windows Git Bash.
 
 ```bash
-mkdir ../bin
-javac -d ../bin -sourcepath . com/tn3270/TN3270Emulator.java
+find com/tn3270 -name '*.java' | xargs javac -d .
 ```
 
 ### 3. Build the JAR
 Package the compiled classes into an executable JAR file.
 
 ```bash
-cd ../bin
-jar cfe ../tn3270.jar com.tn3270.TN3270Emulator .
-cd ..
+jar cvfm TN3270.jar manifest.txt com
 ```
-*(You are now back in the project root folder).*
+
+### 4. Run Directly (optional)
+You can run the emulator straight from the JAR without packaging:
+
+```bash
+java -jar TN3270.jar
+```
+
+### 5. Create a Distributable App (optional)
+
+Copy the JAR into the clean input folder (source files are excluded from the bundle):
+
+```bash
+cp TN3270.jar jpackage-input/
+```
+
+**macOS** — produces `Claude3270.app` (no Xcode or Apple account required):
+```bash
+jpackage --name "Claude3270" \
+  --input jpackage-input \
+  --main-jar TN3270.jar \
+  --main-class com.tn3270.TN3270Emulator \
+  --type app-image \
+  --icon jpackage-input/Claude3270.icns
+```
+After dragging to `/Applications`, clear the quarantine flag once:
+```bash
+xattr -cr /Applications/Claude3270.app
+```
+
+**Windows** (PowerShell) — produces a `Claude3270\` folder:
+```powershell
+jpackage --name "Claude3270" `
+  --input jpackage-input `
+  --main-jar TN3270.jar `
+  --main-class com.tn3270.TN3270Emulator `
+  --type app-image `
+  --icon jpackage-input\Claude3270.ico
+```
 
 ---
 
-### 4. Get an AI API Key
+### 6. Get an AI API Key
 To use the "Ask AI", "Attach Host File", and "Explain Code" features, you need an API key. **OpenAI** is the default provider.
 
 1.  Go to **[platform.openai.com/api-keys](https://platform.openai.com/api-keys)**.
@@ -50,7 +88,7 @@ To use the "Ask AI", "Attach Host File", and "Explain Code" features, you need a
 
 ---
 
-### 5. Configure the Emulator
+### 7. Configure the Emulator
 Create a file named `.tn3270ai` (copy the .tn3270ai.sample from the src folder) in your home directory and paste the following configuration. **Replace `YOUR_KEY_HERE` with the key you just copied.**
 
 ```properties
@@ -74,14 +112,14 @@ context.jcl.prompt=You are a z/OS JCL expert. Validate JOB cards and DD statemen
 
 ---
 
-### 6. Run the Emulator
+### 8. Run the Emulator
 Launch the application.
 
 ```bash
-java -jar tn3270.jar
+java -jar TN3270.jar
 ```
 
-### 7. Try the "Magic" Features
+### 9. Try the "Magic" Features
 1.  **Connect** to your mainframe (TSO or CMS).
 2.  Use the mouse to select an error message on the screen, and right click to open the AI Chat window.
     -or- 

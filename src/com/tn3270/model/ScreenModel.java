@@ -248,6 +248,11 @@ public class ScreenModel {
 	    return (attributes[start] & 0x20) != 0;
 	}
 
+	// FIX: Uses logical screen size (getSize()), NOT the physical buffer/array
+	// length, to prevent reading into the oversized backing array.
+	// Scans backward up to 'size' positions; (pos - i + size) % size handles
+	// negative wrap correctly (Java's % can return negatives for negative inputs).
+	// Returns -1 for unformatted screens (no field attributes found).
 	public int findFieldStart(int pos) {
 	    int size = getSize();
 
@@ -266,6 +271,8 @@ public class ScreenModel {
 	    return -1;
 	}
 
+	// FIX: Uses logical screen size (getSize()), NOT buffer.length, so the
+	// forward scan stays within the presentation space.
 	public int findNextField(int pos) {
 	    int size = getSize();
 
@@ -282,67 +289,6 @@ public class ScreenModel {
 	    }
 
 	    return -1;
-	}
-	
-	public boolean isFieldStartOld(int pos) {
-		return attributes[pos] != 0;
-	}
-
-	public boolean isProtectedOld(int pos) {
-		int start = findFieldStart(pos);
-		if (start == -1)
-			return false;
-		return (attributes[start] & 0x20) != 0;
-	}
-
-	public int findFieldStartOld(int pos) {
-		// FIX: Use the Logical Screen Size, not the physical Array Size.
-		int size = getSize();
-
-		// Safety check
-		if (size <= 0)
-			return -1;
-
-		// Scan backward up to 'size' times to prevent infinite loops
-		for (int i = 0; i < size; i++) {
-			// Calculate backward position
-			int p = pos - i;
-
-			// Handle wrap-around manually for the Logical Screen Size
-			// (Java's % operator behaves differently for negatives than strictly math-based
-			// mod)
-			if (p < 0) {
-				p += size;
-			}
-
-			// Check if an attribute exists at this position
-			// attributes array might be larger than size, but p is now constrained to
-			// 0..size-1
-			if (attributes[p] != 0) {
-				return p;
-			}
-		}
-
-		// No fields found (Unformatted Screen)
-		return -1;
-	}
-
-	public int findNextFieldOld(int pos) {
-		// FIX: Use Logical Screen Size (e.g. 1920), NOT buffer.length (4000)
-		int size = getSize();
-
-		if (size <= 0)
-			return 0;
-
-		int p = (pos + 1) % size;
-		int count = 0;
-
-		// Scan forward using the logical size limits
-		while (!isFieldStart(p) && count < size) {
-			p = (p + 1) % size;
-			count++;
-		}
-		return p;
 	}
 
 	public void setModified(int pos) {

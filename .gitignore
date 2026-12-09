@@ -1,7 +1,7 @@
-# Compiled class file
+# Compiled class files
 *.class
 
-# Log file
+# Log files
 *.log
 
 # BlueJ files
@@ -10,7 +10,7 @@
 # Mobile Tools for Java (J2ME)
 .mtj.tmp/
 
-# Package Files #
+# Package / archive files
 *.jar
 *.war
 *.nar
@@ -20,11 +20,24 @@
 *.rar
 *.dmg
 
-# virtual machine crash logs, see http://www.java.com/en/download/help/error_hotspot.xml
+# macOS app bundles (produced by jpackage --type app-image)
+*.app
+
+# jpackage output directories
+src/dist/
+
+# jpackage staging dir: track the icon, but not the copied JAR
+src/jpackage-input/TN3270.jar
+
+# Scratch / notes files
+src/claude
+
+# virtual machine crash logs
 hs_err_pid*
 replay_pid*
 
 # API key
 ai.conf
 
+# macOS metadata
 .DS_Store

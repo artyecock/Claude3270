@@ -1,55 +1,80 @@
 Compiling: (from the "src/" directory)
 
-# Compile ajj Java programs
-javac -d . com/tn3270/**/*.java
+# Compile all Java source files
+# Note: "com/tn3270/**/*.java" does NOT work on macOS (Bash 3.2 has no globstar).
+# Use find instead -- works on macOS, Linux, and Windows Git Bash.
+find com/tn3270 -name '*.java' | xargs javac -d .
 
-# Build the Jar file
+# Build the JAR
 jar cvfm TN3270.jar manifest.txt com
 
-# Run the Jar file
-java -jar TN3270.jar 
+# Run directly
+java -jar TN3270.jar
 
 
-To create an Executable:
+--- Creating a distributable package ---
 
-For Powershell, use:
+# First, copy the fresh JAR into the clean input directory.
+# jpackage-input/ contains only TN3270.jar and Claude3270.icns -- no source files.
+# Using "--input ." would bundle all .java/.class/txt files into the app bundle.
+cp TN3270.jar jpackage-input/            # macOS / Linux
+# copy TN3270.jar jpackage-input\        # Windows cmd
 
-jpackage --name "TN3270Emulator" ^
-  --input . ^
-  --main-jar TN3270.jar ^
-  --main-class com.tn3270.TN3270Emulator ^
-  --type app-image ^
-  --icon Claude3270.ico ^
-  --win-menu ^
+
+# macOS -- app-image (no Xcode CLT or Apple Developer account required):
+#   Produces a Claude3270.app folder you can drag to /Applications.
+#   Run "xattr -cr /Applications/Claude3270.app" once after installing to clear
+#   the quarantine flag that blocks unsigned apps from opening.
+
+jpackage --name "Claude3270" \
+  --input jpackage-input \
+  --main-jar TN3270.jar \
+  --main-class com.tn3270.TN3270Emulator \
+  --type app-image \
+  --icon jpackage-input/Claude3270.icns
+
+
+# macOS -- DMG (requires Xcode command-line tools):
+#   Produces Claude3270-1.0.dmg. Same xattr step needed after installing.
+
+jpackage --name "Claude3270" \
+  --input jpackage-input \
+  --main-jar TN3270.jar \
+  --main-class com.tn3270.TN3270Emulator \
+  --type dmg \
+  --icon jpackage-input/Claude3270.icns \
+  --vendor "OpenSource"
+
+
+# Windows -- app-image (PowerShell, no installer tools required):
+#   Produces a Claude3270\ folder. Zip and distribute, or run Claude3270.exe directly.
+
+jpackage --name "Claude3270" `
+  --input jpackage-input `
+  --main-jar TN3270.jar `
+  --main-class com.tn3270.TN3270Emulator `
+  --type app-image `
+  --icon jpackage-input\Claude3270.ico
+
+
+# Windows -- MSI installer (PowerShell, requires WiX 3.x on PATH):
+#   Download WiX 3 from https://github.com/wixtoolset/wix3/releases
+
+jpackage --name "Claude3270" `
+  --input jpackage-input `
+  --main-jar TN3270.jar `
+  --main-class com.tn3270.TN3270Emulator `
+  --type msi `
+  --icon jpackage-input\Claude3270.ico `
+  --win-menu `
   --win-shortcut
 
 
-For MacOS (requires an Apple Developer's license), use:
+# Linux -- DEB package (requires dpkg-deb):
 
-jpackage --name "TN3270Emulator" \
-  --input . \
-  --main-jar TN3270.jar \
-  --main-class com.tn3270.TN3270Emulator \
-  --type dmg \
-  --icon myicon.icns
-
-For MacOS, and bypass signature: 
-
-jpackage --name "TN3270Emulator" \
-  --input . \
-  --main-jar TN3270.jar \
-  --main-class com.tn3270.TN3270Emulator \
-  --type dmg \
-  --icon Claude3270.icns \
-  --vendor "OpenSource"
-
-(Requires: "xattr -cr /Applications/TN3270Emulator.app" after installing the app)
-
-For Linux, use:
-
-jpackage --name "tn3270-emulator" \
-  --input . \
+jpackage --name "claude3270" \
+  --input jpackage-input \
   --main-jar TN3270.jar \
   --main-class com.tn3270.TN3270Emulator \
   --type deb \
-  --icon Claude3270.png
+  --icon jpackage-input/Claude3270.png

@@ -25,7 +25,7 @@ how essential they were to the project.
 
 ChatGPT was also part of this effort, but was used mostly for reading tcpdumps and
 troubleshooting various aspects of the code.  Claude.ai, however, really did the heavy
-lifting, with Gemini adding the UI polish.
+lifting, with Gemini adding the UI polish.  IBM Bob also contributed with code cleanup, adherence to protocol (TN3270 and 3270 data streams), and documentation.
 
 Although Claude3270 is a usable TN3270 emulator, the ultimate goal of this project
 morphed into content suitable for a VM Workshop presentation.  

@@ -82,94 +82,31 @@ import static com.tn3270.util.EBCDIC.ASCII_TO_EBCDIC;
 import static com.tn3270.util.EBCDIC.EBCDIC_TO_APL;
 import static com.tn3270.util.EBCDIC.EBCDIC_TO_ASCII;
 
-import com.tn3270.util.LoggerSetup;
-import com.tn3270.debug.DataStreamDebugger;
-import com.tn3270.debug.StreamRecorder;
-import com.tn3270.debug.ScrollBackManager;
-
-import java.awt.BorderLayout;
-import java.awt.Color;
-import java.awt.Dimension;
-import java.awt.FlowLayout;
-import java.awt.Font;
-import java.awt.Frame;
-import java.awt.GraphicsConfiguration;
-import java.awt.GridBagConstraints;
-import java.awt.GridBagLayout;
-import java.awt.GridLayout;
-import java.awt.Insets;
-import java.awt.Rectangle;
-import java.awt.Toolkit;
-import java.awt.Window;
-import java.awt.datatransfer.DataFlavor;
-import java.awt.datatransfer.StringSelection;
-import java.awt.event.ComponentAdapter;
-import java.awt.event.ComponentEvent;
-import java.awt.event.HierarchyEvent;
-import java.awt.event.KeyEvent;
-import java.awt.event.KeyListener;
-import java.awt.event.MouseAdapter;
-import java.awt.event.MouseEvent;
-import java.awt.event.MouseListener;
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
-import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.ObjectInputStream;
-import java.io.ObjectOutputStream;
-import java.io.OutputStream;
-import java.io.Serializable;
-import java.net.InetSocketAddress;
-import java.net.Socket;
-import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.logging.Logger;
-
-import javax.net.SocketFactory;
-import javax.net.ssl.SSLContext;
-import javax.net.ssl.SSLSocket;
-import javax.net.ssl.SSLSocketFactory;
-import javax.net.ssl.TrustManager;
-import javax.net.ssl.X509TrustManager;
-import javax.swing.BorderFactory;
-import javax.swing.Box;
-import javax.swing.JButton;
-import javax.swing.JCheckBox;
-import javax.swing.JColorChooser;
-import javax.swing.JComboBox;
-import javax.swing.JDialog;
-import javax.swing.JFileChooser;
-import javax.swing.JLabel;
-import javax.swing.JOptionPane;
-import javax.swing.JPanel;
-import javax.swing.JProgressBar;
-import javax.swing.JScrollPane;
-import javax.swing.JSeparator;
-import javax.swing.JSlider;
-import javax.swing.JSpinner;
-import javax.swing.JTextArea;
-import javax.swing.JTextField;
-import javax.swing.ScrollPaneConstants;
-import javax.swing.SpinnerNumberModel;
-import javax.swing.SwingUtilities;
-import javax.swing.Timer;
-import javax.swing.border.EmptyBorder;
-import javax.swing.border.LineBorder;
-import javax.swing.SwingConstants;
-import javax.swing.DefaultComboBoxModel;
-
 import com.tn3270.ai.AIManager;
+import com.tn3270.debug.DataStreamDebugger;
+import com.tn3270.debug.ScrollBackManager;
+import com.tn3270.debug.StreamRecorder;
 import com.tn3270.model.ScreenModel;
 import com.tn3270.ui.StatusBar;
 import com.tn3270.ui.TerminalPanel;
 import com.tn3270.ui.dialogs.KeyboardSettingsDialog;
+import com.tn3270.util.LoggerSetup;
+
+import java.awt.*;
+import java.awt.datatransfer.*;
+import java.awt.event.*;
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.List;       // disambiguate from java.awt.List
+import java.util.logging.Logger;
+
+import javax.net.*;
+import javax.net.ssl.*;
+import javax.swing.*;
+import javax.swing.Timer;    // disambiguate from java.util.Timer
+import javax.swing.border.*;
 
 public class TN3270Session extends JPanel implements KeyListener {
 	private static final Logger logger = LoggerSetup.getLogger(TN3270Session.class);
@@ -1328,7 +1265,10 @@ public class TN3270Session extends JPanel implements KeyListener {
 					if (!programCheckLatched)
 						keyboardLocked = false;
 					replyModeFlags = 0;
-
+	
+					// GA23-0059 §4.1: WCC Reset bit (0x40) resets the reply mode to Field.
+					currentReplyMode = ReplyMode.FIELD;
+	
 					// FIX: Reset Insert Mode on Keyboard Unlock
 					if (insertMode) {
 						insertMode = false;
@@ -1343,14 +1283,14 @@ public class TN3270Session extends JPanel implements KeyListener {
 				if ((wcc & WCC_ALARM) != 0 && enableSound)
 					Toolkit.getDefaultToolkit().beep();
 
-				// processOrders(data, off);
-				// FIX: Determine correct starting buffer address
-				// CMD_WRITE (0x01/0xF1) starts at CURRENT cursor position.
-				// CMD_ERASE_WRITE (0x05/etc) starts at 0 (screen was cleared).
+				// GA23-0059 §4.1: the Write command begins at the "current buffer address",
+				// which is the buffer address pointer left by the previous command.
+				// After any Erase/Write that cleared the screen, that value is 0.
+				// A plain Write also starts at 0 — the buffer address pointer is NOT
+				// the cursor position.  In practice nearly every Write stream opens
+				// with an SBA order, so this initial value is overridden immediately,
+				// but it must be 0, not getCursorPos(), to be correct when no SBA precedes data.
 				int initialPos = 0;
-				if (cmd == CMD_WRITE_01 || cmd == CMD_WRITE_F1) {
-					initialPos = screenModel.getCursorPos();
-				}
 
 				try {
 					processOrders(data, off, initialPos);
@@ -1647,6 +1587,12 @@ public class TN3270Session extends JPanel implements KeyListener {
 	         * of the current field, including protected fields.
 	         *
 	         * Character attributes of nulled positions are reset.
+	         *
+	         * GA23-0059 §4.3.2: the field-advance search runs from the current
+	         * buffer address to the LAST buffer address (linear, not circular).
+	         * If no unprotected field is found before the end of the buffer,
+	         * the buffer address is set to 0.  This is intentionally NOT a
+	         * wrap-around search — that is what the Tab key does, not PT.
 	         */
 	        else if (b == ORDER_PT) {
 
@@ -2023,318 +1969,6 @@ public class TN3270Session extends JPanel implements KeyListener {
 	    }
 	}	
 	
-private void processOrdersLatest(byte[] data, int offset, int initialPos) {
-    int p = initialPos;
-    int i = offset;
-    int[] idx = { 0 };
-    char c;
-    int bufLen = screenModel.getSize();
-    
-    // Running character attributes (SA state).
-    // Write-type commands reset these attributes to defaults.
-    byte activeColor = 0;
-    byte activeHighlight = 0;
-    byte activeCharset = 0;
-
-    screenModel.setCurrentColor((byte) 0);
-    screenModel.setCurrentHighlight((byte) 0);
-    screenModel.setCurrentCharset((byte) 0);
- 
-    //True only when the immediately preceding stream item was
-    //an ordinary data character (including a null character).
-    //RA-generated characters do not count as ordinary data here.
-    boolean previousWasData = false;
-
-    while (i < data.length) {
-        int b = data[i++] & 0xFF;
-
-        boolean ptFollowsData = previousWasData;
-        previousWasData = false;
-        
-        if (b == ORDER_SF) {
-            if (i < data.length) {
-                screenModel.setAttr(p, data[i++]);
-                screenModel.setChar(p, ' ');
-
-                // SF has no extended field attributes
-                screenModel.setExtendedColor(p, (byte) 0);
-                screenModel.setHighlight(p, (byte) 0);
-                screenModel.setCharset(p, (byte) 0);
-
-                // SA state is NOT reset by SF
-                screenModel.setCurrentColor(activeColor);
-                screenModel.setCurrentHighlight(activeHighlight);
-                screenModel.setCurrentCharset(activeCharset);
-
-                p = (p + 1) % bufLen;
-            }
-
-        } else if (b == ORDER_SFE) {
-            if (i < data.length) {
-                int count = data[i++] & 0xFF;
-
-                byte a = 0;
-                byte col = 0;
-                byte hl = 0;
-                byte cs = 0;
-
-                //boolean hasCs = false;
-
-                for (int k = 0; k < count; k++) {
-                    if (i + 1 >= data.length)
-                        break;
-
-                    int t = data[i++] & 0xFF;
-                    int v = data[i++] & 0xFF;
-
-                    if (t == ATTR_FIELD) {
-                        a = (byte) v;
-
-                    } else if (t == ATTR_FOREGROUND) {
-                        col = normalizeColor((byte) v);
-
-                    } else if (t == ATTR_HIGHLIGHTING) {
-                        hl = (byte) v;
-
-                    } else if (t == ATTR_CHAR_SET) {
-                        cs = (byte) v;
-                        //hasCs = true;
-                    }
-                }
-
-                // SFE attributes belong to the field attribute cell.
-                // Do not inherit character-level SA state here.
-                screenModel.setChar(p, ' ');
-                screenModel.setAttr(p, a);
-                screenModel.setExtendedColor(p, col);
-                screenModel.setHighlight(p, hl);
-                screenModel.setCharset(p, cs);
-
-                // An explicitly specified SFE charset establishes
-                // the charset for subsequent characters in this field.
-                //if (hasCs) {
-                //    activeCharset = cs;
-                //    screenModel.setCurrentCharset(cs);
-                //}
-
-                p = (p + 1) % bufLen;
-            }
-
-        } else if (b == ORDER_SBA) {
-            if (i + 1 < data.length) {
-                p = decode3270Address(data[i], data[i + 1]);
-                i += 2;
-            }
-
-        } else if (b == ORDER_IC) {
-            screenModel.setCursorPos(p);
-
-        } else if (b == ORDER_PT) {
-            /*
-             * IBM 3270 PT behavior:
-             *
-             * If PT immediately follows an ordinary data character,
-             * null the remainder of the current field.
-             *
-             * This applies to protected AND unprotected fields.
-             *
-             * Do not null-fill when PT immediately follows another
-             * command/order sequence (SBA, IC, RA, etc.).
-             */
-
-            if (ptFollowsData) {
-
-                int q = p;
-
-                // Null from the current buffer address through the
-                // end of this field, stopping before the next
-                // field attribute.
-                //
-                // The modulo handles a field that wraps around
-                // the end of the presentation space.
-                for (int n = 0; n < bufLen; n++) {
-
-                    if (screenModel.isFieldStart(q))
-                        break;
-
-                    screenModel.setChar(q, '\0');
-
-                    // PT nulls reset character-level attributes.
-                    screenModel.setExtendedColor(q, (byte) 0);
-                    screenModel.setHighlight(q, (byte) 0);
-                    screenModel.setCharset(q, (byte) 0);
-
-                    q = (q + 1) % bufLen;
-                }
-            }
-
-            /*
-             * Now advance to the first character position of
-             * the next unprotected field.
-             *
-             * IBM specifies that the search stops at the end
-             * of the buffer. If no unprotected field is found,
-             * the buffer address becomes zero.
-             */
-
-            boolean found = false;
-
-            for (int n = 0; n < bufLen; n++) {
-
-                if (p >= bufLen)
-                    break;
-
-                if (screenModel.isFieldStart(p)
-                        && !screenModel.isProtected(p)) {
-
-                    // Skip the field attribute byte.
-                    p = (p + 1) % bufLen;
-                    found = true;
-                    break;
-                }
-
-                p++;
-            }
-
-            if (!found)
-                p = 0;
-
-        } else if (b == ORDER_RA) {
-            if (i + 1 < data.length) {
-                int end = decode3270Address(data[i], data[i + 1]);
-
-                idx[0] = i + 2;
-                c = fetchDisplayChar(data, idx);
-                i = idx[0];
-                /*
-                while (p != end) {
-                    screenModel.setChar(p, c);
-                    screenModel.setAttr(p, (byte) 0);
-                    screenModel.setExtendedColor(p, activeColor);
-                    screenModel.setHighlight(p, activeHighlight);
-                    screenModel.setCharset(p, activeCharset);
-
-                    p = (p + 1) % bufLen;
-                }
-                */
-                int count = (end == p) ? bufLen : (end - p + bufLen) % bufLen;
-
-                for (int n = 0; n < count; n++) {
-                    screenModel.setChar(p, c);
-                    screenModel.setAttr(p, (byte) 0);
-                    screenModel.setExtendedColor(p, activeColor);
-                    screenModel.setHighlight(p, activeHighlight);
-                    screenModel.setCharset(p, activeCharset);
-
-                    p = (p + 1) % bufLen;
-                }
-            }
-
-        } else if (b == ORDER_EUA) {
-            if (i + 1 < data.length) {
-                int end = decode3270Address(data[i], data[i + 1]);
-                i += 2;
-
-                if (p == end) {
-                    for (int k = 0; k < bufLen; k++) {
-                        if (!screenModel.isProtected(k)
-                                && !screenModel.isFieldStart(k)) {
-                            screenModel.setChar(k, '\0');
-                            screenModel.setExtendedColor(k, (byte) 0);
-                            screenModel.setHighlight(k, (byte) 0);
-                            screenModel.setCharset(k, (byte) 0);
-                        }
-                    }
-                } else {
-                    while (p != end) {
-                        if (!screenModel.isProtected(p)
-                                && !screenModel.isFieldStart(p)) {
-                            screenModel.setChar(p, '\0');
-                            screenModel.setExtendedColor(p, (byte) 0);
-                            screenModel.setHighlight(p, (byte) 0);
-                            screenModel.setCharset(p, (byte) 0);
-                        }
-
-                        p = (p + 1) % bufLen;
-                    }
-                }
-            }
-
-        } else if (b == ORDER_SA) {
-            if (i + 1 < data.length) {
-                int t = data[i++] & 0xFF;
-                byte v = data[i++];
-
-                if (t == ATTR_FOREGROUND) {
-                    activeColor = normalizeColor(v);
-                    screenModel.setCurrentColor(activeColor);
-
-                } else if (t == ATTR_HIGHLIGHTING) {
-                    activeHighlight = v;
-                    screenModel.setCurrentHighlight(activeHighlight);
-
-                } else if (t == ATTR_CHAR_SET) {
-                    activeCharset = v;
-                    screenModel.setCurrentCharset(activeCharset);
-
-                } else if (t == 0x00 && (v & 0xFF) == 0x00) {
-                    // SA Reset All Attributes
-                    activeColor = 0;
-                    activeHighlight = 0;
-                    activeCharset = 0;
-
-                    screenModel.setCurrentColor((byte) 0);
-                    screenModel.setCurrentHighlight((byte) 0);
-                    screenModel.setCurrentCharset((byte) 0);
-                }
-            }
-
-        } else if (b == ORDER_GE) {
-            if (i < data.length) {
-                byte val = data[i++];
-
-                if ((val & 0xFF) == 0x4F) {
-                    c = '|';
-                } else {
-                    c = EBCDIC_TO_APL[val & 0xFF];
-                }
-
-                screenModel.setChar(p, c);
-                screenModel.setAttr(p, (byte) 0);
-                screenModel.setExtendedColor(p, activeColor);
-                screenModel.setHighlight(p, activeHighlight);
-                screenModel.setCharset(p, CHARSET_APL);
-
-                p = (p + 1) % bufLen;
-                
-                previousWasData = true;
-            }
-
-        } else {
-            if (isFormatControlCode(b)) {
-                c = decodeBufferCharacter(b, false);
-            } else if (b == 0x4F) {
-                c = '|';
-            } else if ((activeCharset & 0xFF)
-                    == (CHARSET_APL & 0xFF)) {
-                c = EBCDIC_TO_APL[b];
-            } else {
-                c = EBCDIC_TO_ASCII[b];
-            }
-
-            screenModel.setChar(p, c);
-            screenModel.setAttr(p, (byte) 0);
-            screenModel.setExtendedColor(p, activeColor);
-            screenModel.setHighlight(p, activeHighlight);
-            screenModel.setCharset(p, activeCharset);
-
-            p = (p + 1) % bufLen;
-            
-            previousWasData = true;
-        }
-    }
-}
-
 private static boolean isValidCharsetValue(int value) {
     return value == 0x00 || (value >= 0x40 && value <= 0xFE);
 }
@@ -2575,7 +2209,9 @@ private void sendReadBuffer() {
                     ebcdicByte = (byte) controlByte;
 
                 } else if (cs == CHARSET_APL) {
-                    // Reverse lookup in EBCDIC_TO_APL
+                    // Reverse lookup in EBCDIC_TO_APL.
+                    // A static reverse-map array would be faster but wastes 64k
+                    // on what is mostly an empty table, so the linear scan is kept.
                     for (int k = 0; k < 256; k++) {
                         if (EBCDIC_TO_APL[k] == ch) {
                             ebcdicByte = (byte) k;
@@ -2611,159 +2247,6 @@ private void sendReadBuffer() {
     }
 }
 
-	private void sendReadBufferOlder() {
-		try {
-			ByteArrayOutputStream baos = new ByteArrayOutputStream();
-			baos.write((byte) lastAID);
-
-			int cPos = screenModel.getCursorPos();
-			byte[] addr = encode3270Address(cPos);
-			baos.write(addr[0]);
-			baos.write(addr[1]);
-
-			int size = screenModel.getSize();
-			byte[] attrs = screenModel.getAttributes();
-			char[] chars = screenModel.getBuffer();
-			byte[] colors = screenModel.getExtendedColors();
-			byte[] highlights = screenModel.getHighlight();
-			byte[] charsets = screenModel.getCharsets(); // Get Charsets
-
-			// Track running state for SA orders (Only used in Character Mode)
-			byte runningColor = 0;
-			byte runningHighlight = 0;
-			byte runningCharset = 0; // Track Charset
-
-			for (int i = 0; i < size; i++) {
-				if (screenModel.isFieldStart(i)) {
-					byte a = attrs[i];
-					byte c = colors[i];
-					byte h = highlights[i];
-					byte cs = charsets[i]; // Field Charset
-
-					// Field Start always resets running character attributes
-					runningColor = 0;
-					runningHighlight = 0;
-
-					if (currentReplyMode == ReplyMode.CHARACTER && (c != 0 || h != 0 || cs != 0)) {
-						// --- EXTENDED MODE: Use SFE (0x29) ---
-						baos.write(ORDER_SFE);
-
-						// Calculate count: Basic(1) + Color?(1) + Highlight?(1)
-						int count = 1;
-						if (c != 0)
-							count++;
-						if (h != 0)
-							count++;
-						if (cs != 0)
-							count++; // Add Charset count
-						baos.write(count);
-
-						// 1. Basic Attribute (Type 0xC0)
-						baos.write(0xC0);
-						baos.write(a);
-
-						// 2. Extended Color (Type 0x42)
-						if (c != 0) {
-							baos.write(ATTR_FOREGROUND);
-							baos.write(c);
-						}
-
-						// 3. Extended Highlight (Type 0x41)
-						if (h != 0) {
-							baos.write(ATTR_HIGHLIGHTING);
-							baos.write(h);
-						}
-
-						// 4. Character Set (Type 0x43)
-						if (cs != 0) {
-							baos.write(ATTR_CHAR_SET);
-							baos.write(cs);
-						}
-					} else {
-						// --- STANDARD MODE: Use SF (0x1D) ---
-						baos.write(ORDER_SF);
-						baos.write(a);
-					}
-				} else {
-					// --- DATA CONTENT ---
-					if (currentReplyMode == ReplyMode.CHARACTER) {
-						byte c = colors[i];
-						byte h = highlights[i];
-						byte cs = charsets[i];
-
-						// Inject SA (Set Attribute 0x28) if color changes from running state
-						if (c != runningColor) {
-							baos.write(ORDER_SA);
-							baos.write(ATTR_FOREGROUND);
-							baos.write(c);
-							runningColor = c;
-						}
-
-						// Inject SA if highlight changes
-						if (h != runningHighlight) {
-							baos.write(ORDER_SA);
-							baos.write(ATTR_HIGHLIGHTING);
-							baos.write(h);
-							runningHighlight = h;
-						}
-
-						// FIX: Preserve Character Set changes (e.g. APL)
-						if (cs != runningCharset) {
-							baos.write(ORDER_SA);
-							baos.write(ATTR_CHAR_SET); // 0x43
-							baos.write(cs);
-							runningCharset = cs;
-						}
-					}
-
-					// Write the character
-					char ch = chars[i];
-					byte ebcdicByte = 0;
-					byte cs = charsets[i];
-					/*
-					 * if (ch == '\0') baos.write(0x00); else if (ch < 256 && ASCII_TO_EBCDIC[ch] !=
-					 * 0) baos.write(ASCII_TO_EBCDIC[ch]); else baos.write(0x40);
-					 */
-					int controlByte = formatControlByte(ch);
-					if (controlByte >= 0) {
-						ebcdicByte = (byte) controlByte;
-					} else if (cs == CHARSET_APL) {
-						// Reverse lookup in EBCDIC_TO_APL table
-						// (Optimization: You could build a reverse map static array for speed)
-						// (But, why waste 64k on a mostly empty table?)
-						for (int k = 0; k < 256; k++) {
-							if (EBCDIC_TO_APL[k] == ch) {
-								ebcdicByte = (byte) k;
-								break;
-							}
-						}
-						// ebcdicByte = EBCDIC.APL_TO_EBCDIC[ch];
-						if (ebcdicByte == 0)
-							ebcdicByte = (byte) 0x40; // Fallback
-					} else {
-						// Standard ASCII/Unicode -> EBCDIC
-						if (ch < 256)
-							ebcdicByte = ASCII_TO_EBCDIC[ch];
-						else
-							ebcdicByte = (byte) 0x40; // Unknown
-					}
-
-					if (ebcdicByte != 0)
-						baos.write(ebcdicByte);
-					else
-						baos.write(0x00); // Nulls are 0x00
-				}
-			}
-
-			sendData(baos.toByteArray());
-			keyboardLocked = true;
-			updateStatusBar();
-
-		} catch (IOException e) {
-			e.printStackTrace();
-		}
-	}
-	//here
 	public void sendAID(int aid) {
 		sendAID(aid, false);
 	}
@@ -3221,6 +2704,9 @@ private void sendReadBuffer() {
 				screenModel.setAttr(i, (byte) (screenModel.getAttr(i) & ~0x01));
 			else if (!screenModel.isProtected(i)) {
 				screenModel.setChar(i, '\0');
+				// GA23-0059 §4.4: EAU clears character data AND all extended attributes,
+				// including the Character Set attribute.
+				screenModel.setCharset(i, (byte) 0);
 				screenModel.setExtendedColor(i, (byte) 0);
 				screenModel.setHighlight(i, (byte) 0);
 			}
@@ -3568,8 +3054,12 @@ private void sendReadBuffer() {
 	        // Query Reply Summary (QCODE 0x80)
 	        // Lists the Query Reply types this terminal will supply.
 	        // ---------------------------------------------------------------------
+	        // GA23-0059 §6.6: Every QCODE listed here MUST have a corresponding reply
+	        // in this response.  0xB0–0xB6 were advertised but never replied, causing
+	        // some hosts to hang waiting for them.  Removed.
+	        // Length = 4 (header) + 12 QCODEs = 16 = 0x0010.
 	        baos.write(new byte[] {
-	            0x00, 0x18,                         // length
+	            0x00, 0x10,                         // length = 16
 	            (byte) 0x81, (byte) 0x80,           // Query Reply + Summary
 	            (byte) 0x81,                       // Usable Area
 	            (byte) 0x84,                       // Character Sets
@@ -3584,9 +3074,7 @@ private void sendReadBuffer() {
 	            (byte) 0x9D,                       // (additional)
 	            (byte) 0xA6,                       // Implicit Partition
 	            (byte) 0xA8,                       // (additional)
-	            (byte) 0xAB,                       // (additional)
-	            (byte) 0xB0, (byte) 0xB1, (byte) 0xB2,
-	            (byte) 0xB3, (byte) 0xB4, (byte) 0xB6
+	            (byte) 0xAB                        // (additional)
 	        });
 
 	        // ---------------------------------------------------------------------
@@ -3611,11 +3099,19 @@ private void sendReadBuffer() {
 	        // Presence of set 0xF1 is what causes the host to send GE / SA CHARSET
 	        // sequences for box-drawing characters instead of bare 0x85.
 	        // ---------------------------------------------------------------------
+	        // GA23-0059 §6.17: Character Sets reply must include at least one
+	        // Charset Descriptor for the default character set.
+	        // Descriptor format (8 bytes): SET-ID, FLAGS, LCID, 0x00, 0x00, 0x00, 0x00, 0x00
+	        //   SET-ID 0x00 = default (host-code-page) set, FLAGS 0x00, LCID 0x00
+	        // Header: FLAGS(1) + SDW(1) + SSW(1) + SLW(1) = 4 bytes after QCODE.
+	        // Total = 4 (length field) + 4 (header after QCODE) + 8 (one descriptor) = 16 = 0x0010.
 	        baos.write(new byte[] {
-	            0x00, 0x08,                         // length
+	            0x00, 0x10,                         // length = 16
 	            (byte) 0x81, (byte) 0x84,           // Query Reply + Character Sets
 	            0x00,                               // flags
-	            0x0A, 0x00, 0x00                    // more flags / SDW
+	            0x0A, 0x00, 0x00,                   // SDW / SSW / SLW
+	            // Default charset descriptor (SET-ID=0x00, FLAGS=0x00, LCID=0x00)
+	            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
 	        });
 
 	        // ---------------------------------------------------------------------
@@ -3805,36 +3301,16 @@ private void sendReadBuffer() {
 		streamRecorder.recordOutbound(data, tn3270eMode, screenModel.getRows(), screenModel.getCols());
 		ByteArrayOutputStream fullPacket = new ByteArrayOutputStream();
 		if (tn3270eMode) {
-			// We're in TN3270E mode - add 5-byte header
-			//boolean isResponse = false;
-            
-            //if (isResponse && responses) {
-			if (supportsResponses) {
-                // ===== RESPONSE Format (for Query Response, BIND response, etc.) =====
-                // Format: [0x02][Flags][Flags][Length MSB][Length LSB][Data][IAC EOR]
-                fullPacket.write(0x02);  // DataType: RESPONSE
-                fullPacket.write(0x00);  // Response flags byte 1
-                fullPacket.write(0x00);  // Response flags byte 2
-                
-                // Length: actual data length
-                int len = data.length;
-                fullPacket.write((len >> 8) & 0xFF);  // Length MSB
-                fullPacket.write(len & 0xFF);         // Length LSB
-
-                logger.info("═══ Outbound TN3270E Packet (RESPONSE) ═══");
-                logger.info(String.format("Header: [0x02][0x00][0x00][0x%02X][0x%02X]",
-                                         (len >> 8) & 0xFF, len & 0xFF));
-                logger.info("DataType: 0x02 (RESPONSE)");
-                logger.info("Length: " + len + " bytes");
-                logger.info("Total: " + (len + 7) + " bytes (header + data + IAC EOR)");
-
-            } else {
-            	fullPacket.write(TN3270E_DT_3270_DATA);
-            	fullPacket.write(0);
-            	fullPacket.write(0);
-            	fullPacket.write(0);
-				fullPacket.write(0);
-            }
+			// RFC 2355: all emulator-originated data uses DataType 0x00 (3270-DATA).
+			// DataType 0x02 (RESPONSE) is reserved for TN3270E device-level positive/
+			// negative responses, which this emulator does not generate.
+			// Sending Query Replies or Read Buffer under DataType 0x02 would cause
+			// VTAM to reject or misparse the packet.
+			fullPacket.write(TN3270E_DT_3270_DATA); // 0x00
+			fullPacket.write(0);  // flags
+			fullPacket.write(0);  // flags
+			fullPacket.write(0);  // sequence number (high)
+			fullPacket.write(0);  // sequence number (low)
 		}
 		for (byte b : data) {
 			fullPacket.write(b);
@@ -3868,13 +3344,6 @@ private void sendReadBuffer() {
 	    }
 
 	    return address < screenModel.getSize() ? address : -1;
-	}
-
-	private int decode3270AddressOld(byte b1, byte b2) {
-		int i = ((b1 & 0xFF) << 8) | (b2 & 0xFF);
-		if ((b1 & 0xC0) != 0)
-			i = ((b1 & 0x3F) << 6) | (b2 & 0x3F);
-		return i % screenModel.getSize();
 	}
 
 	private byte[] encode3270Address(int a) {
@@ -4490,91 +3959,6 @@ private void sendReadBuffer() {
 		}
 	}
 
-	private void handleDCOpenOld(byte[] data, int offset, int length) {
-		String filename = "";
-		for (int i = offset; i < offset + length - 3; i++) {
-			if (data[i] == 0x46 && data[i + 1] == 0x54 && data[i + 2] == 0x3A) {
-				StringBuilder sb = new StringBuilder();
-				for (int j = i; j < offset + length; j++) {
-					byte b = data[j];
-					if (b == 0x00 || b == (byte) 0xFF)
-						break;
-					sb.append((char) (b & 0xFF));
-				}
-				filename = sb.toString().trim();
-				break;
-			}
-		}
-		currentFilename = filename;
-		if (filename != null && filename.contains("FT:MSG")) {
-			ftIsMessage = true;
-			blockSequence = 0;
-			sendDCOpenResponse(true, 0);
-			return;
-		}
-		ftIsMessage = false;
-		boolean hostWillGet = (offset + 14 < data.length) && (data[offset + 14] == 0x01);
-		try {
-			if (currentFile == null) {
-				closeProgressDialog();
-				showMessageDialog("No file specified", "Transfer Error", true);
-				sendDCOpenResponse(false, 0x1B00);
-				return;
-			}
-			if (hostWillGet) {
-				// HOST WANTS TO READ (UPLOAD)
-				if (isMemoryTransfer) {
-					if (memoryUploadData == null) {
-						sendDCOpenResponse(false, 0x1B00);
-						return;
-					}
-					// Wrap byte array in stream
-					uploadStream = new ByteArrayInputStream(memoryUploadData);
-					transferredBytes = 0;
-					showProgressDialog("Uploading to Host...", memoryUploadData.length);
-				} else {
-					if (!currentFile.exists()) {
-						closeProgressDialog();
-						showMessageDialog("File not found", "Error", true);
-						sendDCOpenResponse(false, 0x1B00);
-						return;
-					}
-					uploadStream = new FileInputStream(currentFile);
-					pendingCR = false;
-					transferredBytes = 0;
-					// updateProgressDialog("Sending data...", "Bytes: 0");
-					long totalSize = currentFile.length();
-
-					// FIX: Initialize with Max Size
-					showProgressDialog("Uploading...", (int) totalSize);
-					updateProgressDialog("Sending data...", "Bytes: 0", 0);
-				}
-			} else {
-				// HOST WANTS TO WRITE (DOWNLOAD)
-				if (isMemoryTransfer) {
-					memoryDownloadBuffer = new ByteArrayOutputStream();
-					downloadStream = memoryDownloadBuffer; // Polymorphism! ByteArrayOutputStream is an OutputStream
-					transferredBytes = 0;
-					showProgressDialog("Downloading from Host...", 0);
-				} else {
-					downloadStream = new FileOutputStream(currentFile);
-					transferredBytes = 0;
-					// updateProgressDialog("Receiving data...", "Bytes: 0");
-					// FIX: Initialize indeterminate
-					showProgressDialog("Downloading...", 0);
-					updateProgressDialog("Receiving data...", "Bytes: 0", 0);
-				}
-			}
-			ftState = FileTransferState.TRANSFER_IN_PROGRESS;
-			blockSequence = 0;
-			sendDCOpenResponse(true, 0);
-		} catch (IOException e) {
-			closeProgressDialog();
-			showMessageDialog("File error: " + e.getMessage(), "Error", true);
-			sendDCOpenResponse(false, 0x2000);
-		}
-	}
-
 	private void handleDCClose(byte[] data, int offset, int length) {
 		try {
 			if (downloadStream != null) {
@@ -4776,52 +4160,6 @@ private void sendReadBuffer() {
 		}
 	}
 
-	/*
-	 * private void handleDCInsertOld(byte[] data, int offset, int length) { if
-	 * (ftIsMessage) { if (blockSequence > 0) { blockSequence++;
-	 * sendDCInsertResponse(true, 0); return; } int markerOffset = offset + 7; if
-	 * (markerOffset + 2 >= data.length || data[markerOffset] != 0x61) return; int
-	 * dataLen = (((data[markerOffset + 1] & 0xFF) << 8) | (data[markerOffset + 2] &
-	 * 0xFF)) - 5; if (dataLen > 0 && markerOffset + 3 + dataLen <= data.length) {
-	 * String message = new String(data, markerOffset + 3, dataLen); // if
-	 * (message.endsWith("$")) // message = message.substring(0, message.length() -
-	 * 1); // FIX: Aggressively remove '$' from anywhere in the completion message
-	 * message = message.replace('$', ' ').trim(); blockSequence++;
-	 * sendDCInsertResponse(true, 0); try { if (downloadStream != null)
-	 * downloadStream.close(); if (uploadStream != null) uploadStream.close(); }
-	 * catch (Exception e) { } // // NEW: Handle Memory Completion if
-	 * (isMemoryTransfer && transferCallback != null) { if
-	 * (message.contains("Error") || message.contains("TRANS13")) {
-	 * transferCallback.onError(message); } else { if (ftDirection ==
-	 * FileTransferDirection.DOWNLOAD) { // Convert the buffer to String String
-	 * result = new String(memoryDownloadBuffer.toByteArray(),
-	 * StandardCharsets.UTF_8); // Windows/Mainframe newline cleanup if needed
-	 * transferCallback.onDownloadComplete(result); } else {
-	 * transferCallback.onUploadComplete(); } } // Reset flag isMemoryTransfer =
-	 * false; memoryUploadData = null; memoryDownloadBuffer = null; transferCallback
-	 * = null; } // closeProgressDialog(); boolean isError =
-	 * message.contains("Error") || message.contains("TRANS13");
-	 * showMessageDialog(message, isError ? "Transfer Error" : "Transfer Status",
-	 * isError); ftState = FileTransferState.IDLE; } return; } if (downloadStream ==
-	 * null) { sendDCInsertResponse(false, 0x4700); return; } int markerOffset =
-	 * offset + 7; if (markerOffset >= offset + length || data[markerOffset] !=
-	 * 0x61) return; try { int dataLen = (((data[markerOffset + 1] & 0xFF) << 8) |
-	 * (data[markerOffset + 2] & 0xFF)) - 5; if (dataLen > 0) { byte[] fileData =
-	 * new byte[dataLen]; System.arraycopy(data, markerOffset + 3, fileData, 0,
-	 * dataLen); if (ftIsText) { ByteArrayOutputStream clean = new
-	 * ByteArrayOutputStream(); for (int i = 0; i < dataLen; i++) { byte b =
-	 * fileData[i]; if (b == 0x0D) continue; if (b == 0x0A) clean.write('\n'); else
-	 * if (b != 0x1A) clean.write(b); } downloadStream.write(clean.toByteArray()); }
-	 * else downloadStream.write(fileData); transferredBytes += dataLen;
-	 * blockSequence++; sendDCInsertResponse(true, 0); //
-	 * updateProgressDialog("Downloading block " + blockSequence, "Bytes: " + //
-	 * transferredBytes); // FIX: Pass 0 or current bytes to update (determinate bar
-	 * won't move if // indeterminate, which is fine)
-	 * updateProgressDialog("Downloading block " + blockSequence, "Bytes: " +
-	 * transferredBytes, (int) transferredBytes); } else sendDCInsertResponse(true,
-	 * 0); } catch (IOException e) { closeProgressDialog();
-	 * sendDCInsertResponse(false, 0x4700); } }
-	 */
 	private void sendDCOpenResponse(boolean success, int errorCode) {
 		sendResp((byte) DC_OPEN, success, errorCode);
 	}
@@ -5275,6 +4613,11 @@ private void sendReadBuffer() {
 	 *   unshifted F1–F12  →  PF_AID[fKey - 1]       (indices 0–11,  PF1–PF12)
 	 *   shifted   F1–F12  →  PF_AID[fKey + 11]      (indices 12–23, PF13–PF24)
 	 */
+	/**
+	 * Given a KeyEvent, return the 3270 AID it would produce, or -1 if it
+	 * does not map to a PF key.
+	 * Called before the main keyPressed() body to compare against scroll-key AIDs.
+	 */
 	private int resolveAid(KeyEvent e) {
 	    int keyCode = e.getKeyCode();
 
@@ -5288,37 +4631,6 @@ private void sendReadBuffer() {
 	    return -1;
 	}
 	
-	/**
-	 * Given a KeyEvent, return the 3270 AID it would produce, or -1 if it
-	 * does not map to a PF key.
-	 * This mirrors the logic already in keyPressed() so we can compare
-	 * against scroll-key AIDs before the rest of that method runs.
-	 */
-	private int resolveAidOld(KeyEvent e) {
-	    int keyCode = e.getKeyCode();
-
-	    // --- F1-F12 (unshifted = PF1-12, shifted = PF13-24) ---
-	    if (keyCode >= KeyEvent.VK_F1 && keyCode <= KeyEvent.VK_F12) {
-	        int fKey = keyCode - KeyEvent.VK_F1 + 1;   // 1-based: 1..12
-	        if (e.isShiftDown()) {
-	            // PF13-PF24
-	            if (fKey <= 9)  return 0xC1 + (fKey - 1);   // PF13(0xC1)..PF21(0xC9)
-	            if (fKey == 10) return 0x4A;                  // PF22
-	            if (fKey == 11) return 0x4B;                  // PF23
-	            return 0x4C;                                  // PF24
-	        } else {
-	            // PF1-PF12
-	            if (fKey <= 9)  return 0xF1 + (fKey - 1);   // PF1(0xF1)..PF9(0xF9)
-	            if (fKey == 10) return 0x7A;                  // PF10
-	            if (fKey == 11) return 0x7B;                  // PF11
-	            return 0x7C;                                  // PF12
-	        }
-	    }
-
-	    // Not a PF key
-	    return -1;
-	}
-
 	/**
 	 * Process cursor movement in scroll-back mode. Updates cursor position and
 	 * status bar but doesn't send to host.
@@ -5375,9 +4687,12 @@ private void sendReadBuffer() {
 		int cPos = screenModel.getCursorPos();
 		if (!screenModel.isProtected(cPos)) {
 			if (insertMode) {
-				int fieldStart = screenModel.findFieldStart(cPos);
-				int end = screenModel.findNextField(fieldStart);
-				int last = end - 1;
+					int size = screenModel.getSize();
+					int fieldStart = screenModel.findFieldStart(cPos);
+					int end = screenModel.findNextField(fieldStart);
+					// GA23-0059 §4.3.6: a field may wrap the buffer boundary; (end-1) can go
+					// negative if end==0.  Use modular arithmetic to stay in-bounds.
+					int last = (end - 1 + size) % size;
 				if (screenModel.isFieldStart(last))
 					last--;
 				char lc = screenModel.getChar(last);
@@ -5424,32 +4739,6 @@ private void sendReadBuffer() {
 
 		// 3. Apply
 		screenModel.setCursorPos(newPos);
-		terminalPanel.repaint();
-		updateStatusBar();
-	}
-
-	private void moveCursorXPrior(int delta) {
-		// Bug Fix #2: Wrap to next line when moving right, prev line when moving left
-		int size = screenModel.getSize();
-
-		// Add delta to current position (modulo size handles wrapping lines)
-		int newPos = (screenModel.getCursorPos() + delta) % size;
-
-		// Handle negative results (Java modulo can return negative for negative inputs)
-		if (newPos < 0)
-			newPos += size;
-
-		screenModel.setCursorPos(newPos);
-		terminalPanel.repaint();
-		updateStatusBar();
-	}
-
-	private void moveCursorXOld(int delta) {
-		int cols = screenModel.getCols();
-		int currentRow = screenModel.getCursorPos() / cols;
-		int currentCol = screenModel.getCursorPos() % cols;
-		int newCol = ((currentCol + delta) % cols + cols) % cols;
-		screenModel.setCursorPos(currentRow * cols + newCol);
 		terminalPanel.repaint();
 		updateStatusBar();
 	}
@@ -5688,35 +4977,6 @@ private void sendReadBuffer() {
 			// 4. Apply Size
 			window.setSize(w, h);
 
-		} catch (Exception e) {
-			// Ignore race conditions during init
-		} finally {
-			SwingUtilities.invokeLater(() -> isProgrammaticResize = false);
-		}
-	}
-
-	public void snapWindowOld() {
-		Window window = SwingUtilities.getWindowAncestor(this);
-		if (window == null || !window.isDisplayable())
-			return;
-
-		isProgrammaticResize = true;
-		try {
-			window.pack();
-
-			GraphicsConfiguration gc = window.getGraphicsConfiguration();
-			Rectangle screenBounds = gc.getBounds();
-			Insets screenInsets = Toolkit.getDefaultToolkit().getScreenInsets(gc);
-
-			int maxWidth = screenBounds.width - screenInsets.left - screenInsets.right;
-			int maxHeight = screenBounds.height - screenInsets.top - screenInsets.bottom;
-
-			int newW = Math.min(window.getWidth(), maxWidth);
-			int newH = Math.min(window.getHeight(), maxHeight);
-
-			if (newW != window.getWidth() || newH != window.getHeight()) {
-				window.setSize(newW, newH);
-			}
 		} catch (Exception e) {
 			// Ignore race conditions during init
 		} finally {
@@ -6382,107 +5642,6 @@ private void sendReadBuffer() {
 		dialog.pack();
 		// Ensure it doesn't exceed screen height
 		dialog.setSize(new Dimension(dialog.getWidth() + 20, Math.min(600, dialog.getHeight())));
-		dialog.setLocationRelativeTo(getParentFrame());
-		dialog.setVisible(true);
-	}
-
-	public void showColorSchemeDialogOld() {
-		JDialog dialog = new JDialog(getParentFrame(), "Color Settings", true);
-		dialog.setLayout(new BorderLayout());
-
-		JPanel mainPanel = new JPanel(new GridBagLayout());
-		mainPanel.setBorder(new EmptyBorder(20, 20, 20, 20));
-		GridBagConstraints gbc = new GridBagConstraints();
-		gbc.fill = GridBagConstraints.HORIZONTAL;
-		gbc.insets = new Insets(5, 5, 5, 5);
-
-		// Presets
-		gbc.gridx = 0;
-		gbc.gridy = 0;
-		gbc.gridwidth = 2;
-		mainPanel.add(new JLabel("Load Preset Scheme:"), gbc);
-
-		gbc.gridy = 1;
-		JComboBox<String> schemeBox = new JComboBox<>();
-		schemeBox.addItem("Green on Black (Classic)");
-		schemeBox.addItem("White on Black");
-		schemeBox.addItem("Amber on Black");
-		schemeBox.addItem("Green on Dark Green");
-		schemeBox.addItem("IBM 3270 Blue");
-		schemeBox.addItem("Solarized Dark");
-
-		JButton applyPreset = new JButton("Apply");
-
-		// --- FIX: Wrap logic in try-finally to ensure dialog closes ---
-		applyPreset.addActionListener(e -> {
-			try {
-				applyColorScheme((String) schemeBox.getSelectedItem());
-			} catch (Exception ex) {
-				ex.printStackTrace();
-			} finally {
-				dialog.dispose();
-			}
-		});
-
-		JPanel presetPanel = new JPanel(new BorderLayout(5, 0));
-		presetPanel.add(schemeBox, BorderLayout.CENTER);
-		presetPanel.add(applyPreset, BorderLayout.EAST);
-		mainPanel.add(presetPanel, gbc);
-
-		// RESTORED: Customize Section
-		gbc.gridy = 2;
-		mainPanel.add(new JSeparator(), gbc);
-		gbc.gridy = 3;
-		mainPanel.add(new JLabel("Customize Current Colors:"), gbc);
-
-		gbc.gridy = 4;
-		gbc.gridwidth = 1;
-		JButton btnBg = new JButton("Background...");
-		btnBg.addActionListener(e -> {
-			Color newC = JColorChooser.showDialog(dialog, "Screen Background", screenModel.getScreenBackground());
-			if (newC != null) {
-				screenModel.setScreenBackground(newC);
-				terminalPanel.setBackground(newC);
-				if (scrollPane != null && scrollPane.getViewport() != null)
-					scrollPane.getViewport().setBackground(newC);
-				terminalPanel.repaint();
-			}
-		});
-		mainPanel.add(btnBg, gbc);
-
-		gbc.gridx = 1;
-		JButton btnFg = new JButton("Default Text...");
-		btnFg.addActionListener(e -> {
-			Color newC = JColorChooser.showDialog(dialog, "Default Text", screenModel.getDefaultForeground());
-			if (newC != null) {
-				screenModel.setDefaultForeground(newC);
-				terminalPanel.setForeground(newC);
-				terminalPanel.repaint();
-			}
-		});
-		mainPanel.add(btnFg, gbc);
-
-		gbc.gridx = 0;
-		gbc.gridy = 5;
-		JButton btnCur = new JButton("Cursor Color...");
-		btnCur.addActionListener(e -> {
-			Color newC = JColorChooser.showDialog(dialog, "Cursor Color", screenModel.getCursorColor());
-			if (newC != null) {
-				screenModel.setCursorColor(newC);
-				terminalPanel.repaint();
-			}
-		});
-		mainPanel.add(btnCur, gbc);
-
-		dialog.add(mainPanel, BorderLayout.CENTER);
-
-		JPanel footer = new JPanel(new FlowLayout(FlowLayout.RIGHT));
-		JButton close = new JButton("Close");
-		close.addActionListener(e -> dialog.dispose());
-		footer.add(close);
-		dialog.add(footer, BorderLayout.SOUTH);
-
-		dialog.pack();
 		dialog.setLocationRelativeTo(getParentFrame());
 		dialog.setVisible(true);
 	}
