@@ -1650,7 +1650,7 @@ public class TN3270Emulator extends JFrame {
 
 	private void showAboutDialog() {
 		JOptionPane.showMessageDialog(this,
-				"TN3270 Emulator\nVersion 2.3 (Tabbed/Tiled/Pop-out/Pop-in)\n\n"
+				"TN3270 Emulator\nVersion 2.4 (Tabbed/Tiled/Pop-out/Pop-in)\n\n"
 						+ "Features:\n- Multiple View Modes\n- Session Management\n- AI Assistant\n- IND$FILE\n\n"
 						+ "Design by: Arty Ecock\n" + "Coding by: Claude, ChatGPT and Gemnini",
 				"About", JOptionPane.INFORMATION_MESSAGE);

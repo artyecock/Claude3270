@@ -533,6 +533,34 @@ public class TerminalPanel extends JPanel implements Scrollable {
 					 */
 				}
 
+				// 3270 format-control characters have distinct private-use markers
+				// in the presentation-space buffer. Translate only for display.
+				boolean overscoreControl = false;
+				if (!isAttrByte && !isHidden) {
+					switch (c) {
+					case '\uE000': // SUB: solid circle
+						c = '\u25CF';
+						break;
+					case '\uE001': // DUP: overscore asterisk
+						c = '*';
+						overscoreControl = true;
+						break;
+					case '\uE002': // FM: overscore semicolon
+						c = ';';
+						overscoreControl = true;
+						break;
+					case '\uE003': // FF
+					case '\uE004': // CR
+					case '\uE005': // NL
+					case '\uE006': // EM
+					case '\uE007': // EO
+						c = ' ';
+						break;
+					default:
+						break;
+				}
+				}
+
 				if (isPosSelected(pos)) {
 					fg = Color.WHITE;
 					bg = new Color(0, 120, 215);
@@ -564,8 +592,12 @@ public class TerminalPanel extends JPanel implements Scrollable {
 					continue; // Skip standard string drawing
 				}
 
-				// Draw the character
+				// Draw the character. DUP and FM carry an overbar in the
+				// 3270 character presentation.
 				g2d.drawString(String.valueOf(c), x, y + charAscent);
+				if (overscoreControl) {
+					g2d.fillRect(x, y + 1, charWidth, 1);
+				}
 
 				// System.out.println(String.format("Writing char '%c' at pos=%d Color
 				// attribute: %s Rendered color: %s(Base color: %s)", c, pos, charColor, fg.
@@ -1132,7 +1164,19 @@ public class TerminalPanel extends JPanel implements Scrollable {
 		int cols = screenModel.getCols();
 		for (int i = s; i <= e; i++) {
 			char c = screenModel.getChar(i);
-			sb.append(c == '\0' ? ' ' : c);
+			switch (c) {
+				case 0x00: case 0x0C: case 0x0D: case 0x15: case 0x19: case 0xFF:
+					sb.append(' ');
+					break;
+				case '\uE000': sb.append('\u25CF'); break;
+				case '\uE001': sb.append('*'); break;
+				case '\uE002': sb.append(';'); break;
+				case '\uE003': case '\uE004': case '\uE005':
+				case '\uE006': case '\uE007': sb.append(' '); break;
+				default:
+					sb.append(c);
+					break;
+			}
 			if ((i + 1) % cols == 0)
 				sb.append('\n');
 		}

@@ -48,6 +48,7 @@ import static com.tn3270.constants.ProtocolConstants.ORDER_IC;
 import static com.tn3270.constants.ProtocolConstants.ORDER_PT;
 import static com.tn3270.constants.ProtocolConstants.ORDER_RA;
 import static com.tn3270.constants.ProtocolConstants.ORDER_SA;
+import static com.tn3270.constants.ProtocolConstants.ORDER_MF;
 import static com.tn3270.constants.ProtocolConstants.ORDER_SBA;
 import static com.tn3270.constants.ProtocolConstants.ORDER_SF;
 import static com.tn3270.constants.ProtocolConstants.ORDER_SFE;
@@ -370,7 +371,30 @@ public class TN3270Session extends JPanel implements KeyListener {
 	private String modelName = "3279-3";
 
 	public boolean insertMode = false;
-	public boolean keyboardLocked = false;
+	public volatile boolean keyboardLocked = false;
+	private volatile boolean programCheckLatched = false;
+	private volatile DataStreamException lastDataStreamError;
+
+	/** A parser-detected 3270 data-stream error. progCode is zero when IBM's
+	 * documented PROG 750-755 definitions do not unambiguously cover it. */
+	private static final class DataStreamException extends RuntimeException {
+		private static final long serialVersionUID = 1L;
+		final int progCode;
+		final String reason;
+		final int order;
+		final int streamOffset;
+		final int offendingValue;
+
+		DataStreamException(int progCode, String reason, int order, int streamOffset, int offendingValue) {
+			super(reason);
+			this.progCode = progCode;
+			this.reason = reason;
+			this.order = order;
+			this.streamOffset = streamOffset;
+			this.offendingValue = offendingValue;
+		}
+	}
+
 	private int lastAID = AID_ENTER;
 	private boolean tn3270eMode = false;
 	private boolean tn3270eAttempted = false;
@@ -1301,7 +1325,8 @@ public class TN3270Session extends JPanel implements KeyListener {
 			if (off < data.length) {
 				byte wcc = data[off++];
 				if ((wcc & WCC_RESET) != 0) {
-					keyboardLocked = false;
+					if (!programCheckLatched)
+						keyboardLocked = false;
 					replyModeFlags = 0;
 
 					// FIX: Reset Insert Mode on Keyboard Unlock
@@ -1327,7 +1352,11 @@ public class TN3270Session extends JPanel implements KeyListener {
 					initialPos = screenModel.getCursorPos();
 				}
 
-				processOrders(data, off, initialPos);
+				try {
+					processOrders(data, off, initialPos);
+				} catch (DataStreamException error) {
+					latchProgramCheck(error);
+				}
 
 				// --- FIX: Notify the uploader thread that screen state changed ---
 				// We do this AFTER processing orders so isStatusNotAccepted() sees new text.
@@ -1335,7 +1364,8 @@ public class TN3270Session extends JPanel implements KeyListener {
 					keyboardLockMonitor.notifyAll();
 				}
 			}
-			keyboardLocked = false;
+			if (!programCheckLatched)
+				keyboardLocked = false;
 		} else if (cmd == CMD_READ_MODIFIED_F6 || cmd == CMD_READ_MODIFIED_06)
 		    sendAID(lastAID, false);
 		else if (cmd == CMD_READ_MODIFIED_ALL_6E)
@@ -1346,6 +1376,8 @@ public class TN3270Session extends JPanel implements KeyListener {
 			processWSF(data, off);
 		else if (cmd == CMD_ERASE_ALL_UNPROTECTED_0F || cmd == CMD_ERASE_ALL_UNPROTECTED_6F)
 			eraseAllUnprotected();
+		else
+			latchProgramCheck(new DataStreamException(750, "Invalid command", cmd, off - 1, cmd));
 
 		// OPTIMIZATION: Check if screen has blinking attributes
 		boolean hasBlink = false;
@@ -1395,7 +1427,603 @@ public class TN3270Session extends JPanel implements KeyListener {
 		}
 	}
 	
-private void processOrders(byte[] data, int offset, int initialPos) {
+	private void latchProgramCheck(DataStreamException error) {
+		lastDataStreamError = error;
+		programCheckLatched = true;
+		keyboardLocked = true;
+		screenModel.setKeyboardLocked(true);
+		String detail = error.reason;
+		String diagnostic = getLastDataStreamErrorDetails();
+		SwingUtilities.invokeLater(() -> {
+			if (programCheckLatched && statusBar != null) {
+				statusBar.setProgramCheck(error.progCode, detail, diagnostic);
+			}
+		});
+		logger.warning(String.format(
+				"3270 data-stream error: %s; PROG=%s; order=X'%02X'; stream offset=%d; value=%s",
+				detail, error.progCode > 0 ? Integer.toString(error.progCode) : "unassigned",
+				error.order & 0xFF, error.streamOffset,
+				error.offendingValue >= 0 ? String.format("X'%X'", error.offendingValue) : "n/a"));
+	}
+
+	/** Return the detailed diagnostic for the last parser error, if any. */
+	public String getLastDataStreamErrorDetails() {
+		DataStreamException error = lastDataStreamError;
+		if (error == null)
+			return null;
+		return String.format("%s; PROG=%s; order=X'%02X'; stream offset=%d; value=%s",
+				error.reason, error.progCode > 0 ? Integer.toString(error.progCode) : "unassigned",
+				error.order & 0xFF, error.streamOffset,
+				error.offendingValue >= 0 ? String.format("X'%02X'", error.offendingValue & 0xFF) : "n/a");
+	}
+
+	/** Clear the local program-check indication, equivalent to pressing RESET. */
+	public void resetProgramCheck() {
+		if (!programCheckLatched)
+			return;
+		programCheckLatched = false;
+		lastDataStreamError = null;
+		keyboardLocked = false;
+		screenModel.setKeyboardLocked(false);
+		if (statusBar != null)
+			statusBar.clearProgramCheck();
+		terminalPanel.repaint();
+	}
+
+	private void processOrders(byte[] data, int offset, int initialPos) {
+	    int p = initialPos;
+	    int i = offset;
+	    int bufLen = screenModel.getSize();
+	    char c;
+
+	    if (bufLen <= 0) {
+	        return;
+	    }
+
+	    // Current character-level attributes established by SA.
+	    // A new Write-type command starts with default attributes.
+	    byte activeColor = 0;
+	    byte activeHighlight = 0;
+	    byte activeCharset = 0;
+
+	    screenModel.setCurrentColor((byte) 0);
+	    screenModel.setCurrentHighlight((byte) 0);
+	    screenModel.setCurrentCharset((byte) 0);
+
+	    /*
+	     * Used by PT.
+	     *
+	     * IBM PT behavior depends on whether PT immediately follows
+	     * a data character or an order/control sequence.
+	     *
+	     * Data character -> null the remainder of the current field.
+	     * Order sequence -> do not perform that null fill.
+	     */
+	    boolean previousWasData = false;
+	    boolean ptNullFillPendingAtZero = false;
+
+	    while (i < data.length) {
+
+	        int orderOffset = i;
+	        int b = data[i++] & 0xFF;
+
+	        boolean ptFollowsData = previousWasData;
+	        boolean ptContinuesNullFill = ptNullFillPendingAtZero;
+	        previousWasData = false;
+	        ptNullFillPendingAtZero = false;
+
+	        /*
+	         * SF - Start Field
+	         *
+	         * The following byte is the field attribute.
+	         * SF resets extended field attributes at this position.
+	         * It does not reset the active SA character attributes.
+	         */
+	        if (b == ORDER_SF) {
+
+	            if (i >= data.length) {
+	                throw new DataStreamException(754, "Short SF order", b, orderOffset, -1);
+	            }
+
+	            screenModel.setAttr(p, data[i++]);
+	            screenModel.setFieldStart(p, true);
+	            screenModel.setChar(p, ' ');
+
+	            screenModel.setExtendedColor(p, (byte) 0);
+	            screenModel.setHighlight(p, (byte) 0);
+	            screenModel.setCharset(p, (byte) 0);
+
+	            screenModel.setCurrentColor(activeColor);
+	            screenModel.setCurrentHighlight(activeHighlight);
+	            screenModel.setCurrentCharset(activeCharset);
+
+	            p = (p + 1) % bufLen;
+	        }
+
+	        /*
+	         * SFE - Start Field Extended
+	         *
+	         * Unspecified field attributes receive their defaults.
+	         * The last occurrence of a repeated attribute type wins.
+	         */
+	        else if (b == ORDER_SFE) {
+
+	            if (i >= data.length) {
+	                throw new DataStreamException(754, "Short SFE order", b, orderOffset, -1);
+	            }
+
+	            int count = data[i++] & 0xFF;
+
+	            // Validate the complete attribute-pair sequence
+	            // before changing the screen.
+	            if (i + (count * 2) > data.length) {
+	                throw new DataStreamException(754, "Short SFE attrs", b, orderOffset, count);
+	            }
+
+	            byte fieldAttr = 0;
+	            byte fieldColor = 0;
+	            byte fieldHighlight = 0;
+	            byte fieldCharset = 0;
+
+	            for (int k = 0; k < count; k++) {
+	                int pairOffset = i + (k * 2);
+	                int type = data[pairOffset] & 0xFF;
+	                int value = data[pairOffset + 1] & 0xFF;
+	                validateExtendedAttribute(type, value, b, pairOffset);
+	            }
+
+	            for (int k = 0; k < count; k++) {
+	                int type = data[i++] & 0xFF;
+	                byte value = data[i++];
+
+	                if (type == ATTR_FIELD) {
+	                    fieldAttr = value;
+
+	                } else if (type == ATTR_FOREGROUND) {
+	                    fieldColor = normalizeColor(value);
+
+	                } else if (type == ATTR_HIGHLIGHTING) {
+	                    fieldHighlight = value;
+
+	                } else if (type == ATTR_CHAR_SET) {
+	                    fieldCharset = value;
+	                }
+
+	                /*
+	                 * Other extended field attribute types are not
+	                 * represented by the current ScreenModel.
+	                 * They are therefore not stored here.
+	                 */
+	            }
+
+	            screenModel.setChar(p, ' ');
+	            screenModel.setAttr(p, fieldAttr);
+	            screenModel.setFieldStart(p, true);
+	            screenModel.setExtendedColor(p, fieldColor);
+	            screenModel.setHighlight(p, fieldHighlight);
+	            screenModel.setCharset(p, fieldCharset);
+
+	            /*
+	             * SFE establishes field attributes at this field
+	             * attribute position. It does not change the active
+	             * character-level SA state.
+	             */
+	            p = (p + 1) % bufLen;
+	        }
+
+	        /*
+	         * SBA - Set Buffer Address
+	         */
+	        else if (b == ORDER_SBA) {
+
+	            if (i + 1 >= data.length) {
+	                throw new DataStreamException(754, "Short SBA addr", b, orderOffset, -1);
+	            }
+
+	            int address = decode3270Address(data[i], data[i + 1]);
+	            if (address < 0) {
+	                throw new DataStreamException(752, "Bad SBA addr", b, orderOffset,
+	                        ((data[i] & 0xFF) << 8) | (data[i + 1] & 0xFF));
+	            }
+	            p = address;
+	            i += 2;
+	        }
+
+	        /*
+	         * IC - Insert Cursor
+	         *
+	         * Set the cursor at the current buffer address.
+	         * Do not advance the buffer address.
+	         */
+	        else if (b == ORDER_IC) {
+
+	            screenModel.setCursorPos(p);
+	        }
+
+	        /*
+	         * PT - Program Tab
+	         *
+	         * If PT immediately follows data, null the remainder
+	         * of the current field, including protected fields.
+	         *
+	         * Character attributes of nulled positions are reset.
+	         */
+	        else if (b == ORDER_PT) {
+
+            if (screenModel.isFieldStart(p) && !screenModel.isProtected(p)) {
+                p = (p + 1) % bufLen;
+
+            } else {
+                boolean didNullFill = false;
+                if (ptFollowsData || ptContinuesNullFill) {
+                    int q = ptContinuesNullFill ? 0 : p;
+
+                    // PT null-fill stops at the final buffer location.
+                    // A consecutive PT resumes at address zero.
+                    while (q < bufLen && !screenModel.isFieldStart(q)) {
+                        screenModel.setChar(q, '\0');
+                        screenModel.setExtendedColor(q, (byte) 0);
+                        screenModel.setHighlight(q, (byte) 0);
+                        screenModel.setCharset(q, (byte) 0);
+                        q++;
+                    }
+
+                    didNullFill = true;
+                    ptNullFillPendingAtZero = (q == bufLen);
+                    p = (q == bufLen) ? 0 : q;
+                }
+
+                boolean found = false;
+                for (int q = p; q < bufLen; q++) {
+                    // If PT starts on a field attribute, skip that field.
+                    if (!didNullFill && q == p && screenModel.isFieldStart(q)) {
+                        continue;
+                    }
+                    if (screenModel.isFieldStart(q)
+                            && !screenModel.isProtected(q)) {
+                        p = (q + 1) % bufLen;
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) {
+                    p = 0;
+                }
+            }
+        }
+
+        /*
+	         * RA - Repeat to Address
+	         *
+	         * Format:
+	         *   RA
+	         *   stop address (2 bytes)
+	         *   repeat character (one byte, optionally GE + byte)
+	         *
+	         * The stop address is exclusive.
+	         * If stop address equals the current address, the
+	         * entire presentation space is filled.
+	         */
+	        else if (b == ORDER_RA) {
+
+	            if (i + 2 >= data.length) {
+	                throw new DataStreamException(754, "Short RA order", b, orderOffset, -1);
+	            }
+
+	            int end = decode3270Address(data[i], data[i + 1]);
+	            if (end < 0) {
+	                throw new DataStreamException(752, "Bad RA addr", b, orderOffset,
+	                        ((data[i] & 0xFF) << 8) | (data[i + 1] & 0xFF));
+	            }
+	            i += 2;
+
+	            char repeatChar;
+	            byte repeatCharset = activeCharset;
+
+	            // A GE sequence specifies a graphic character.
+	            if ((data[i] & 0xFF) == ORDER_GE) {
+
+	                if (i + 1 >= data.length) {
+	                    throw new DataStreamException(754, "Short RA GE", b, orderOffset, -1);
+	                }
+
+	                int value = data[i + 1] & 0xFF;
+
+	                if (!isValidGECode(value)) {
+					throw new DataStreamException(755, "Bad RA GE char", ORDER_GE, i, value);
+				}
+
+				if (value == 0x4F) {
+	                    repeatChar = '|';
+	                } else {
+	                    repeatChar = EBCDIC_TO_APL[value];
+	                }
+
+	                repeatCharset = CHARSET_APL;
+	                i += 2;
+	            }
+
+	            // Ordinary repeated character.
+	            else {
+
+	                int value = data[i++] & 0xFF;
+
+	                if (isFormatControlCode(value)) {
+					repeatChar = decodeBufferCharacter(value, false);
+					repeatCharset = 0;
+
+				} else if (value == 0x4F) {
+					repeatChar = '|';
+
+	                } else if ((activeCharset & 0xFF)
+	                        == (CHARSET_APL & 0xFF)) {
+
+	                    repeatChar = EBCDIC_TO_APL[value];
+
+	                } else {
+	                    repeatChar = EBCDIC_TO_ASCII[value];
+	                }
+	            }
+
+	            int repeatCount;
+
+	            if (end == p) {
+	                repeatCount = bufLen;
+	            } else {
+	                repeatCount = (end - p + bufLen) % bufLen;
+	            }
+
+	            for (int n = 0; n < repeatCount; n++) {
+
+	                screenModel.setChar(p, repeatChar);
+	                screenModel.setAttr(p, (byte) 0);
+	                screenModel.setFieldStart(p, false);
+	                screenModel.setExtendedColor(p, activeColor);
+	                screenModel.setHighlight(p, activeHighlight);
+	                screenModel.setCharset(p, repeatCharset);
+
+	                p = (p + 1) % bufLen;
+	            }
+	        }
+
+	        /*
+	         * EUA - Erase Unprotected to Address
+	         *
+	         * Erase unprotected character positions from the
+	         * current address up to, but not including, the
+	         * specified stop address.
+	         *
+	         * If start and stop addresses are equal, erase all
+	         * unprotected character positions in the buffer.
+	         */
+	        else if (b == ORDER_EUA) {
+
+	            if (i + 1 >= data.length) {
+	                throw new DataStreamException(754, "Short EUA addr", b, orderOffset, -1);
+	            }
+
+	            int end = decode3270Address(data[i], data[i + 1]);
+	            if (end < 0) {
+	                throw new DataStreamException(752, "Bad EUA addr", b, orderOffset,
+	                        ((data[i] & 0xFF) << 8) | (data[i + 1] & 0xFF));
+	            }
+	            i += 2;
+
+	            if (p == end) {
+
+	                for (int q = 0; q < bufLen; q++) {
+
+	                    if (!screenModel.isFieldStart(q)
+	                            && !screenModel.isProtected(q)) {
+
+	                        screenModel.setChar(q, '\0');
+	                        screenModel.setExtendedColor(q, (byte) 0);
+	                        screenModel.setHighlight(q, (byte) 0);
+	                        screenModel.setCharset(q, (byte) 0);
+	                    }
+	                }
+
+	            } else {
+
+	                while (p != end) {
+
+	                    if (!screenModel.isFieldStart(p)
+	                            && !screenModel.isProtected(p)) {
+
+	                        screenModel.setChar(p, '\0');
+	                        screenModel.setExtendedColor(p, (byte) 0);
+	                        screenModel.setHighlight(p, (byte) 0);
+	                        screenModel.setCharset(p, (byte) 0);
+	                    }
+
+	                    p = (p + 1) % bufLen;
+	                }
+	            }
+	        }
+
+	        /*
+	         * MF - Modify Field (X'2C')
+	         *
+	         * Modify only the specified attributes of the field
+	         * at the current buffer address.
+	         *
+	         * Unspecified attributes remain unchanged.
+	         * The current buffer address must contain a field
+	         * attribute.
+	         */
+	        else if (b == ORDER_MF) {
+
+	            if (i >= data.length) {
+	                throw new DataStreamException(754, "Short MF order", b, orderOffset, -1);
+	            }
+
+	            int count = data[i++] & 0xFF;
+
+	            // Validate the complete attribute-pair sequence
+	            // before changing the existing field.
+	            if (i + (count * 2) > data.length) {
+	                throw new DataStreamException(754, "Short MF attrs", b, orderOffset, count);
+	            }
+
+	            if (!screenModel.isFieldStart(p)) {
+	                // MF requires the current address to contain
+	                // a field attribute. The current parser does
+	                // not have a dedicated negative-response path
+	                // for this condition.
+	                throw new DataStreamException(0, "MF not field", b, orderOffset, p);
+	            }
+
+	            for (int k = 0; k < count; k++) {
+	                int pairOffset = i + (k * 2);
+	                int type = data[pairOffset] & 0xFF;
+	                int value = data[pairOffset + 1] & 0xFF;
+	                validateExtendedAttribute(type, value, b, pairOffset);
+	            }
+
+	            for (int k = 0; k < count; k++) {
+	                int type = data[i++] & 0xFF;
+	                byte value = data[i++];
+
+	                if (type == ATTR_FIELD) {
+	                    screenModel.setAttr(p, value);
+
+	                } else if (type == ATTR_FOREGROUND) {
+	                    screenModel.setExtendedColor(
+	                            p, normalizeColor(value));
+
+	                } else if (type == ATTR_HIGHLIGHTING) {
+	                    screenModel.setHighlight(p, value);
+
+	                } else if (type == ATTR_CHAR_SET) {
+	                    screenModel.setCharset(p, value);
+	                }
+
+	                /*
+	                 * Other extended field attribute types are
+	                 * not represented by the current ScreenModel.
+	                 */
+	            }
+
+	            // MF advances one position after the field attribute.
+	            p = (p + 1) % bufLen;
+	        }
+
+	        /*
+	         * SA - Set Attribute
+	         *
+	         * These attributes apply to subsequent character data.
+	         */
+	        else if (b == ORDER_SA) {
+
+	            if (i + 1 >= data.length) {
+	                throw new DataStreamException(754, "Short SA order", b, orderOffset, -1);
+	            }
+
+	            int pairOffset = i;
+	            int type = data[i++] & 0xFF;
+	            byte value = data[i++];
+	            validateExtendedAttribute(type, value & 0xFF, b, pairOffset);
+
+	            if (type == ATTR_FOREGROUND) {
+
+	                activeColor = normalizeColor(value);
+	                screenModel.setCurrentColor(activeColor);
+
+	            } else if (type == ATTR_HIGHLIGHTING) {
+
+	                activeHighlight = value;
+	                screenModel.setCurrentHighlight(activeHighlight);
+
+	            } else if (type == ATTR_CHAR_SET) {
+
+	                activeCharset = value;
+	                screenModel.setCurrentCharset(activeCharset);
+
+	            } else if (type == 0x00 && (value & 0xFF) == 0x00) {
+
+	                // SA Reset All Attributes.
+	                activeColor = 0;
+	                activeHighlight = 0;
+	                activeCharset = 0;
+
+	                screenModel.setCurrentColor((byte) 0);
+	                screenModel.setCurrentHighlight((byte) 0);
+	                screenModel.setCurrentCharset((byte) 0);
+	            }
+	        }
+
+	        /*
+	         * GE - Graphic Escape
+	         *
+	         * The following byte is interpreted using the APL
+	         * graphic character table.
+	         */
+	        else if (b == ORDER_GE) {
+
+	            if (i >= data.length) {
+	                throw new DataStreamException(754, "Short GE order", b, orderOffset, -1);
+	            }
+
+	            int value = data[i++] & 0xFF;
+
+	            if (!isValidGECode(value)) {
+				throw new DataStreamException(755, "Bad GE char", b, orderOffset, value);
+			}
+
+			if (value == 0x4F) {
+	                c = '|';
+	            } else {
+	                c = EBCDIC_TO_APL[value];
+	            }
+
+	            screenModel.setChar(p, c);
+	            screenModel.setAttr(p, (byte) 0);
+	            screenModel.setFieldStart(p, false);
+	            screenModel.setExtendedColor(p, activeColor);
+	            screenModel.setHighlight(p, activeHighlight);
+	            screenModel.setCharset(p, CHARSET_APL);
+
+	            p = (p + 1) % bufLen;
+
+	            // GE plus its following byte represents one data character.
+	            previousWasData = true;
+	        }
+
+	        /*
+	         * Ordinary character data.
+	         */
+	        else {
+
+			if (isFormatControlCode(b)) {
+				c = decodeBufferCharacter(b, false);
+
+			} else if (b == 0x4F) {
+				c = '|';
+
+	            } else if ((activeCharset & 0xFF)
+	                    == (CHARSET_APL & 0xFF)) {
+
+	                c = EBCDIC_TO_APL[b];
+
+	            } else {
+	                c = EBCDIC_TO_ASCII[b];
+	            }
+
+	            screenModel.setChar(p, c);
+	            screenModel.setAttr(p, (byte) 0);
+	            screenModel.setFieldStart(p, false);
+	            screenModel.setExtendedColor(p, activeColor);
+	            screenModel.setHighlight(p, activeHighlight);
+	            screenModel.setCharset(p, activeCharset);
+
+	            p = (p + 1) % bufLen;
+
+	            previousWasData = true;
+	        }
+	    }
+	}	
+	
+private void processOrdersLatest(byte[] data, int offset, int initialPos) {
     int p = initialPos;
     int i = offset;
     int[] idx = { 0 };
@@ -1578,8 +2206,20 @@ private void processOrders(byte[] data, int offset, int initialPos) {
                 idx[0] = i + 2;
                 c = fetchDisplayChar(data, idx);
                 i = idx[0];
-
+                /*
                 while (p != end) {
+                    screenModel.setChar(p, c);
+                    screenModel.setAttr(p, (byte) 0);
+                    screenModel.setExtendedColor(p, activeColor);
+                    screenModel.setHighlight(p, activeHighlight);
+                    screenModel.setCharset(p, activeCharset);
+
+                    p = (p + 1) % bufLen;
+                }
+                */
+                int count = (end == p) ? bufLen : (end - p + bufLen) % bufLen;
+
+                for (int n = 0; n < count; n++) {
                     screenModel.setChar(p, c);
                     screenModel.setAttr(p, (byte) 0);
                     screenModel.setExtendedColor(p, activeColor);
@@ -1671,7 +2311,9 @@ private void processOrders(byte[] data, int offset, int initialPos) {
             }
 
         } else {
-            if (b == 0x4F) {
+            if (isFormatControlCode(b)) {
+                c = decodeBufferCharacter(b, false);
+            } else if (b == 0x4F) {
                 c = '|';
             } else if ((activeCharset & 0xFF)
                     == (CHARSET_APL & 0xFF)) {
@@ -1691,6 +2333,120 @@ private void processOrders(byte[] data, int offset, int initialPos) {
             previousWasData = true;
         }
     }
+}
+
+private static boolean isValidCharsetValue(int value) {
+    return value == 0x00 || (value >= 0x40 && value <= 0xFE);
+}
+
+private static boolean isValidHighlightValue(int value) {
+    return value == 0x00 || value == 0xF0 || value == 0xF1
+            || value == 0xF2 || value == 0xF4;
+}
+
+private static boolean isValidColorValue(int value) {
+    return value == 0x00 || (value >= 0xF0 && value <= 0xF7);
+}
+
+/** Validate an attribute pair before applying it to the presentation space. */
+private static void validateExtendedAttribute(int type, int value, int order, int offset) {
+    boolean isSA = order == ORDER_SA;
+    // C2 is the standard Field Outlining extended field attribute.
+    // This emulator does not yet render outlines, but it must accept and
+    // safely ignore the attribute in SFE/MF rather than rejecting the stream.
+    boolean supported = isSA
+            ? (type == 0x00 || type == ATTR_FOREGROUND || type == ATTR_HIGHLIGHTING || type == ATTR_CHAR_SET)
+            : (type == ATTR_FIELD || type == ATTR_FOREGROUND || type == ATTR_HIGHLIGHTING
+                    || type == ATTR_CHAR_SET || type == 0xC2);
+
+    if (!supported) {
+        // Reserved or unimplemented attribute types are rejected, but the
+        // documented PROG 750-755 descriptions do not assign this case a
+        // specific number. Preserve it as an unnumbered program check.
+        throw new DataStreamException(0, "Unsupported attr", order, offset, type);
+    }
+
+    if (type == ATTR_CHAR_SET && !isValidCharsetValue(value)) {
+        throw new DataStreamException(751, "Bad charset", order, offset, value);
+    }
+    if (type == ATTR_HIGHLIGHTING && !isValidHighlightValue(value)) {
+        throw new DataStreamException(753, "Bad highlight", order, offset, value);
+    }
+    if (type == ATTR_FOREGROUND && !isValidColorValue(value)) {
+        throw new DataStreamException(753, "Bad color", order, offset, value);
+    }
+    if (type == 0x00 && (!isSA || value != 0x00)) {
+        throw new DataStreamException(753, "Bad reset attr", order, offset, value);
+    }
+}
+
+private static boolean isValidGECode(int value) {
+    return value >= 0x40 && value <= 0xFE;
+}
+
+// Private-use Unicode markers keep 3270 format-control characters distinct
+// from ordinary Unicode text (notably '?' versus EBCDIC SUB X'3F'). NUL
+// remains Java '\0' because it is also the presentation-space null value.
+private static final char FC_SUB = '\uE000';
+private static final char FC_DUP = '\uE001';
+private static final char FC_FM  = '\uE002';
+private static final char FC_FF  = '\uE003';
+private static final char FC_CR  = '\uE004';
+private static final char FC_NL  = '\uE005';
+private static final char FC_EM  = '\uE006';
+private static final char FC_EO  = '\uE007';
+
+private static boolean isFormatControlCode(int value) {
+    switch (value & 0xFF) {
+        case 0x00: case 0x3F: case 0x1C: case 0x1E:
+        case 0x0C: case 0x0D: case 0x15: case 0x19: case 0xFF:
+            return true;
+        default:
+            return false;
+    }
+}
+
+/** Convert a host EBCDIC data byte into its presentation-space representation. */
+private static char decodeBufferCharacter(int value, boolean apl) {
+    value &= 0xFF;
+    switch (value) {
+        case 0x00: return '\0';
+        case 0x3F: return FC_SUB;
+        case 0x1C: return FC_DUP;
+        case 0x1E: return FC_FM;
+        case 0x0C: return FC_FF;
+        case 0x0D: return FC_CR;
+        case 0x15: return FC_NL;
+        case 0x19: return FC_EM;
+        case 0xFF: return FC_EO;
+        default: return apl ? EBCDIC_TO_APL[value] : EBCDIC_TO_ASCII[value];
+    }
+}
+
+/** Return the original EBCDIC byte for an internal format-control marker. */
+private static int formatControlByte(char ch) {
+    switch (ch) {
+        case FC_SUB: return 0x3F;
+        case FC_DUP: return 0x1C;
+        case FC_FM:  return 0x1E;
+        case FC_FF:  return 0x0C;
+        case FC_CR:  return 0x0D;
+        case FC_NL:  return 0x15;
+        case FC_EM:  return 0x19;
+        case FC_EO:  return 0xFF;
+        default: return -1;
+    }
+}
+
+private static int encodeBufferCharacter(char ch) {
+    if (ch == '\0') return 0x00;
+    int controlByte = formatControlByte(ch);
+    if (controlByte >= 0) return controlByte;
+    if (ch < 256) {
+        int encoded = ASCII_TO_EBCDIC[ch] & 0xFF;
+        return encoded != 0 ? encoded : 0x40;
+    }
+    return 0x40;
 }
 
 private byte normalizeColor(byte raw) {
@@ -1814,7 +2570,11 @@ private void sendReadBuffer() {
                 byte ebcdicByte = 0;
                 byte cs = charsets[i];
 
-                if (cs == CHARSET_APL) {
+                int controlByte = formatControlByte(ch);
+                if (controlByte >= 0) {
+                    ebcdicByte = (byte) controlByte;
+
+                } else if (cs == CHARSET_APL) {
                     // Reverse lookup in EBCDIC_TO_APL
                     for (int k = 0; k < 256; k++) {
                         if (EBCDIC_TO_APL[k] == ch) {
@@ -1964,7 +2724,10 @@ private void sendReadBuffer() {
 					 * if (ch == '\0') baos.write(0x00); else if (ch < 256 && ASCII_TO_EBCDIC[ch] !=
 					 * 0) baos.write(ASCII_TO_EBCDIC[ch]); else baos.write(0x40);
 					 */
-					if (cs == CHARSET_APL) {
+					int controlByte = formatControlByte(ch);
+					if (controlByte >= 0) {
+						ebcdicByte = (byte) controlByte;
+					} else if (cs == CHARSET_APL) {
 						// Reverse lookup in EBCDIC_TO_APL table
 						// (Optimization: You could build a reverse map static array for speed)
 						// (But, why waste 64k on a mostly empty table?)
@@ -2116,11 +2879,8 @@ private void sendReadBuffer() {
 				                if (!screenModel.isFieldStart(pos)) {
 				                    char c = screenModel.getChar(pos);
 				                    if (c != '\0') {
-				                        if (c < 256 && ASCII_TO_EBCDIC[c] != 0)
-				                            fieldData.write(ASCII_TO_EBCDIC[c]);
-				                        else
-				                            fieldData.write(0x40);
-				                    }
+                                        fieldData.write(encodeBufferCharacter(c));
+                                    }
 				                    // nulls are omitted
 				                }
 				                pos = (pos + 1) % size;
@@ -2172,11 +2932,9 @@ private void sendReadBuffer() {
 					                char c = screenModel.getChar(pos);
 					                if (c == '\0') {
 					                    baos.write(0x40);                      // embedded NUL → space
-					                } else if (c < 256 && ASCII_TO_EBCDIC[c] != 0) {
-					                    baos.write(ASCII_TO_EBCDIC[c]);
 					                } else {
-					                    baos.write(0x40);
-					                }
+                                baos.write(encodeBufferCharacter(c));
+                            }
 					            }
 					            pos = (pos + 1) % size;
 					        }
@@ -2199,13 +2957,9 @@ private void sendReadBuffer() {
 				    if (first >= 0) {
 				        for (int i = first; i <= last; i++) {
 				            char c = screenModel.getChar(i);
-				            if (c == '\0') {
-				                baos.write(0x40);               // embedded NUL → space
-				            } else if (c < 256 && ASCII_TO_EBCDIC[c] != 0) {
-				                baos.write(ASCII_TO_EBCDIC[c]);
-				            } else {
-				                baos.write(0x40);
-				            }
+				            if (c != '\0') {
+                                baos.write(encodeBufferCharacter(c));
+                            }
 				        }
 				    }
 				}
@@ -2320,10 +3074,7 @@ private void sendReadBuffer() {
 						for (int i = 0; i < screenSize; i++) {
 							char c = screenModel.getChar(i);
 							if (c != '\0') {
-								if (c < 256 && ASCII_TO_EBCDIC[c] != 0)
-									baos.write(ASCII_TO_EBCDIC[c]);
-								else
-									baos.write(0x40);
+								baos.write(encodeBufferCharacter(c));
 							}
 						}
 					}
@@ -2451,10 +3202,7 @@ private void sendReadBuffer() {
 						for (int i = 0; i < screenSize; i++) {
 							char c = screenModel.getChar(i);
 							if (c != '\0') {
-								if (c < 256 && ASCII_TO_EBCDIC[c] != 0)
-									baos.write(ASCII_TO_EBCDIC[c]);
-								else
-									baos.write(0x40);
+								baos.write(encodeBufferCharacter(c));
 							}
 						}
 					}
@@ -2477,7 +3225,8 @@ private void sendReadBuffer() {
 				screenModel.setHighlight(i, (byte) 0);
 			}
 		}
-		keyboardLocked = false;
+		if (!programCheckLatched)
+			keyboardLocked = false;
 		terminalPanel.repaint();
 		updateStatusBar();
 	}
@@ -3097,8 +3846,31 @@ private void sendReadBuffer() {
 		output.write(fullPacket.toByteArray());
 		output.flush();
 	}
-
+	
 	private int decode3270Address(byte b1, byte b2) {
+	    int first = b1 & 0xFF;
+	    int second = b2 & 0xFF;
+	    int address;
+
+	    switch (first & 0xC0) {
+	        case 0x00: // 14-bit binary
+	            address = (first << 8) | second;
+	            break;
+
+	        case 0x40: // 12-bit coded
+	        case 0xC0: // 12-bit coded
+	            address = ((first & 0x3F) << 6)
+	                    | (second & 0x3F);
+	            break;
+
+	        default: // 0x80 is reserved in 12/14-bit mode
+	            return -1;
+	    }
+
+	    return address < screenModel.getSize() ? address : -1;
+	}
+
+	private int decode3270AddressOld(byte b1, byte b2) {
 		int i = ((b1 & 0xFF) << 8) | (b2 & 0xFF);
 		if ((b1 & 0xC0) != 0)
 			i = ((b1 & 0x3F) << 6) | (b2 & 0x3F);
@@ -3127,7 +3899,7 @@ private void sendReadBuffer() {
 			return EBCDIC_TO_APL[op & 0xFF];
 		} else {
 			idxRef[0] = i + 1;
-			return EBCDIC_TO_ASCII[b & 0xFF];
+			return decodeBufferCharacter(b & 0xFF, false);
 		}
 	}
 
@@ -4326,6 +5098,13 @@ private void sendReadBuffer() {
 			screenModel.setCursorPos(0);
 			terminalPanel.repaint();
 			updateStatusBar();
+			return;
+		}
+
+		KeyMapping resetMapping = keyMap.get(keyCode);
+		if (programCheckLatched && (keyCode == KeyEvent.VK_PAUSE
+				|| (resetMapping != null && "RESET".equalsIgnoreCase(resetMapping.description)))) {
+			resetProgramCheck();
 			return;
 		}
 

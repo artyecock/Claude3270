@@ -17,6 +17,7 @@ public class ScreenModel {
 
 	private char[] buffer;
 	private byte[] attributes;
+	private boolean[] fieldStarts;
 	private byte[] extendedColors;
 	private byte[] highlighting;
 	private byte[] charsets; // NEW: Stores Character Set ID (e.g. 0xF1 for APL)
@@ -56,6 +57,7 @@ public class ScreenModel {
 		int size = Math.max(4000, rows * cols);
 		buffer = new char[size];
 		attributes = new byte[size];
+		fieldStarts = new boolean[size];
 		extendedColors = new byte[size];
 		highlighting = new byte[size];
 		charsets = new byte[size];
@@ -66,6 +68,7 @@ public class ScreenModel {
 	public void clearScreen() {
 		Arrays.fill(buffer, '\0');
 		Arrays.fill(attributes, (byte) 0);
+		Arrays.fill(fieldStarts, false);
 		Arrays.fill(extendedColors, (byte) 0);
 		Arrays.fill(highlighting, (byte) 0);
 		Arrays.fill(charsets, (byte) 0);
@@ -221,18 +224,78 @@ public class ScreenModel {
 	}
 
 	// --- Field Logic Helpers ---
+	// --- Field Logic Helpers ---
+
 	public boolean isFieldStart(int pos) {
-		return attributes[pos] != 0;
+	    return pos >= 0
+	            && pos < getSize()
+	            && fieldStarts[pos];
+	}
+
+	public void setFieldStart(int pos, boolean value) {
+	    if (pos >= 0 && pos < fieldStarts.length) {
+	        fieldStarts[pos] = value;
+	    }
 	}
 
 	public boolean isProtected(int pos) {
+	    int start = findFieldStart(pos);
+
+	    if (start == -1) {
+	        return false;
+	    }
+
+	    return (attributes[start] & 0x20) != 0;
+	}
+
+	public int findFieldStart(int pos) {
+	    int size = getSize();
+
+	    if (size <= 0 || pos < 0 || pos >= size) {
+	        return -1;
+	    }
+
+	    for (int i = 0; i < size; i++) {
+	        int p = (pos - i + size) % size;
+
+	        if (fieldStarts[p]) {
+	            return p;
+	        }
+	    }
+
+	    return -1;
+	}
+
+	public int findNextField(int pos) {
+	    int size = getSize();
+
+	    if (size <= 0 || pos < 0 || pos >= size) {
+	        return -1;
+	    }
+
+	    for (int i = 1; i <= size; i++) {
+	        int p = (pos + i) % size;
+
+	        if (fieldStarts[p]) {
+	            return p;
+	        }
+	    }
+
+	    return -1;
+	}
+	
+	public boolean isFieldStartOld(int pos) {
+		return attributes[pos] != 0;
+	}
+
+	public boolean isProtectedOld(int pos) {
 		int start = findFieldStart(pos);
 		if (start == -1)
 			return false;
 		return (attributes[start] & 0x20) != 0;
 	}
 
-	public int findFieldStart(int pos) {
+	public int findFieldStartOld(int pos) {
 		// FIX: Use the Logical Screen Size, not the physical Array Size.
 		int size = getSize();
 
@@ -264,7 +327,7 @@ public class ScreenModel {
 		return -1;
 	}
 
-	public int findNextField(int pos) {
+	public int findNextFieldOld(int pos) {
 		// FIX: Use Logical Screen Size (e.g. 1920), NOT buffer.length (4000)
 		int size = getSize();
 

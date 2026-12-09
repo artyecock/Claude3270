@@ -13,6 +13,7 @@ public class StatusBar extends JPanel {
 	private JLabel statusLabel;
 	private JLabel ipLabel;
 	private JLabel positionLabel;
+	private JLabel programCheckLabel;
 
 	// Scroll-back mode indicator
 	private boolean scrollMode = false;
@@ -29,6 +30,12 @@ public class StatusBar extends JPanel {
 		statusLabel.setFont(new Font("SansSerif", Font.PLAIN, 12));
 		add(statusLabel, BorderLayout.WEST);
 
+		// 3270 OIA program-check indication, shown in the right-side status group.
+		programCheckLabel = new JLabel("");
+		programCheckLabel.setForeground(new Color(255, 215, 0));
+		programCheckLabel.setFont(new Font("SansSerif", Font.BOLD, 13));
+		programCheckLabel.setVisible(false);
+
 		// RIGHT: Container
 		JPanel rightPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 15, 0));
 		rightPanel.setOpaque(false);
@@ -37,6 +44,9 @@ public class StatusBar extends JPanel {
 		ipLabel = new JLabel("");
 		ipLabel.setForeground(new Color(200, 200, 200));
 		ipLabel.setFont(new Font("SansSerif", Font.PLAIN, 11));
+		rightPanel.add(programCheckLabel);
+
+		// 1. IP Address
 		rightPanel.add(ipLabel);
 
 		// 2. Cursor Position
@@ -122,6 +132,32 @@ public class StatusBar extends JPanel {
 
 	public void setStatus(String status) {
 		statusLabel.setText(status);
+	}
+
+	/** Display a 3270-style program-check indicator. A zero code means that
+	 * the emulator detected an error for which no PROG number is assigned. */
+	public void setProgramCheck(int progCode, String reason) {
+		setProgramCheck(progCode, reason, reason);
+	}
+
+	public void setProgramCheck(int progCode, String shortReason, String diagnostic) {
+		String displayReason = shortReason == null ? "" : shortReason;
+		if (progCode > 0)
+			programCheckLabel.setText(String.format("⚡ PROG %03d  %s", progCode, displayReason));
+		else
+			programCheckLabel.setText("⚡ PROG ---  " + displayReason);
+		programCheckLabel.setToolTipText(diagnostic);
+		programCheckLabel.setVisible(true);
+		revalidate();
+		repaint();
+	}
+
+	public void clearProgramCheck() {
+		programCheckLabel.setText("");
+		programCheckLabel.setToolTipText(null);
+		programCheckLabel.setVisible(false);
+		revalidate();
+		repaint();
 	}
 
 	public void setIP(String ip) {
