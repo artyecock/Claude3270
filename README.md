@@ -1,36 +1,184 @@
-# Claude3270
-Collaboration effort with AI to produce an Open Source TN3270 emulator in Java
+<p align="center">
+  <img src="icon.png" width="96" alt="Claude3270 icon"/>
+</p>
 
-## [Please read the src/Claude3270_QuickStart.md file for Quick Start information]
+<h1 align="center">Claude3270</h1>
+<p align="center">
+  A modern, open-source TN3270 / TN3270E terminal emulator written in Java,<br/>
+  with an integrated AI assistant, multi-session tile view, and IND$FILE clipboard transfer.
+</p>
 
-When my absolute favorite TN3270 emulator stopped working for a few of my target
-hosts, I started looking for a suitable replacement.  As I use MacOS, the replacement 
-options were limited, but reasonably priced.  
+<p align="center">
+  <img src="https://img.shields.io/badge/Java-11%2B-blue?logo=java" alt="Java 11+"/>
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey" alt="Platform"/>
+  <img src="https://img.shields.io/badge/license-Open%20Source-green" alt="License"/>
+  <img src="https://img.shields.io/badge/protocol-TN3270E-orange" alt="TN3270E"/>
+</p>
 
-I have background knowledge of 3270 data streams and related file transfer protocols
-in general, so I thought to have a conversation with Claude.ai to determine if it 
-would be possible to quickly compose a usable TN3270 emulator with the basic functions
-that I require.  The conversations were few and scattered over several weeks as I was
-bound to the usage restrictions of Claude.ai.  The result of these conversations is
-Claude3270, a bare-bones TN3270 emulator written entirely in Java.
+---
 
-Although other Open Source TN3270 emulators exist, none truly appealed to me.  During
-several conversations with Claude.ai, I shared large portions of some Assembler code that
-I wrote almost 45 years ago.  Claude.ai was able to translate the Assembler functions
-to Java, and interpret much of the Assembler logic in order to create a Java implementation.
-These Assembler snippets were mostly concerned with file transfer protocols that are not
-well documented.  I applaud Claude.ai's ability to decipher my Assembler and make sense
-of it.  Claude.ai was gracious while perusing my code and offered several kind remarks on 
-how essential they were to the project.
+![Claude3270 dual-session tile view — 3279-3 (left) and 3290 amber (right) connected to z/VM](screenshot.jpg)
 
-ChatGPT was also part of this effort, but was used mostly for reading tcpdumps and
-troubleshooting various aspects of the code.  Claude.ai, however, really did the heavy
-lifting, with Gemini adding the UI polish.  IBM Bob also contributed with code cleanup, adherence to protocol (TN3270 and 3270 data streams), and documentation.
+---
 
-Although Claude3270 is a usable TN3270 emulator, the ultimate goal of this project
-morphed into content suitable for a VM Workshop presentation.  
+## Features
 
-I hope that you find this project amusing and useful.
+### Terminal Emulation
+- **TN3270E** protocol with full RFC 2355 negotiation — BIND-IMAGE, RESPONSES, SCS-CTL-CODES functions
+- **TLS / SSL** connections supported out of the box
+- Models: **3278-2, 3278-3, 3278-4, 3278-5, 3279-2, 3279-3, 3290** (160×62 / DYNAMIC)
+- 3270 extended attributes: colour, highlighting, character set (including APL `0xF1`)
+- Correct **EAU**, **WCC Reset**, **PT wrap-around**, **insert mode** boundary handling per GA23-0059
+- **Multi-session tile view** — open multiple independent sessions in one window
 
-Arty Ecock -
-November, 2025
+### File Transfer
+- **IND$FILE upload and download** — transfer directly to/from the **clipboard** (no intermediate local file needed)
+- Works against z/OS TSO and z/VM CMS
+- Auto-detects host OS to choose the right IND$FILE invocation
+
+### AI Assistant
+- **Inline AI chat panel** — ask questions about what's on the screen without leaving the emulator
+- **Context-aware expert personas** — automatically detects CMS REXX, TSO REXX, JCL, Assembler from screen content and switches AI persona accordingly
+- **Attach Host File** — downloads a dataset or CMS file and feeds it directly to the AI
+- **Save to Host** — upload an AI-generated file straight back to the mainframe from the response bubble
+- Supports **OpenAI** (GPT-4o), **xAI Grok**, **Google Gemini**, **Ollama** (local), and **IBM watsonx**
+
+### UI & UX
+- Ribbon toolbar with one-click access to common functions
+- Programmable function key bar (F1–F24, PA1–PA3, Clear, Reset, etc.)
+- Multiple colour schemes — green, white, amber, Solarized, and more; per-model defaults (3290 defaults to amber)
+- Right-click context menu: **Ask AI**, **Copy**, **Paste**, **IND$FILE** without leaving the keyboard
+- Font size adjustment live during session
+- **Data stream debugger** and scroll-back session recorder
+
+### Supported Hosts
+Tested and working against:
+- **IBM z/OS** — TSO, ISPF, VTAM applications
+- **IBM z/VM** — CMS, XEDIT, CP console
+- **IBM OSA ICC** (Integrated Console Controller) consoles
+
+---
+
+## Quick Start
+
+### Prerequisites
+- **Java JDK 11 or higher** — `java -version` to check
+- **Git**
+
+### 1. Clone
+```bash
+git clone https://github.com/artyecock/Claude3270.git
+cd Claude3270/src
+```
+
+### 2. Compile
+```bash
+# Note: com/tn3270/**/*.java does NOT work on macOS (Bash 3.2 has no globstar)
+find com/tn3270 -name '*.java' | xargs javac -d .
+```
+
+### 3. Build the JAR
+```bash
+jar cvfm TN3270.jar manifest.txt com
+```
+
+### 4. Run
+```bash
+java -jar TN3270.jar
+```
+
+### 5. Connect
+1. Enter a hostname and port in the connection bar (default port **23** for Telnet, **992** for TLS)
+2. Select your terminal model (3278-2 is the most compatible default)
+3. Press **Connect**
+
+---
+
+## AI Setup (optional)
+
+Create `~/.tn3270ai` (copy `.tn3270ai.sample` from `src/`) and add your API key:
+
+```properties
+ai.provider=openai
+ai.apiKey=sk-YOUR_KEY_HERE
+ai.models=gpt-4o, gpt-4o-mini
+```
+
+For local/offline use with Ollama:
+```properties
+ai.provider=ollama
+ai.ollamaUrl=http://localhost:11434
+ai.models=llama3, mistral
+```
+
+For IBM watsonx:
+```properties
+ai.provider=watsonx
+ai.apiKey=YOUR_IAM_KEY
+ai.watsonxProjectId=YOUR_PROJECT_ID
+```
+
+See `.tn3270ai.sample` for the full list of options including host-type detection triggers and expert persona prompts.
+
+---
+
+## Building a Distributable App
+
+```bash
+cp TN3270.jar jpackage-input/
+```
+
+**macOS** (no Xcode required):
+```bash
+jpackage --name "Claude3270" \
+  --input jpackage-input \
+  --main-jar TN3270.jar \
+  --main-class com.tn3270.TN3270Emulator \
+  --type app-image \
+  --icon jpackage-input/Claude3270.icns
+# Then: xattr -cr /Applications/Claude3270.app
+```
+
+**Windows** (PowerShell):
+```powershell
+jpackage --name "Claude3270" `
+  --input jpackage-input `
+  --main-jar TN3270.jar `
+  --main-class com.tn3270.TN3270Emulator `
+  --type app-image `
+  --icon jpackage-input\Claude3270.ico
+```
+
+See [`src/build.txt`](src/build.txt) for DMG, MSI, and Linux DEB instructions.
+
+---
+
+## Project Background
+
+When my favourite commercial TN3270 emulator stopped working for several of my target hosts, I
+started looking for a macOS replacement. Finding nothing that quite fit, I began a conversation
+with Claude.ai to explore whether a usable emulator could be built quickly in Java.
+
+I had background knowledge of 3270 data streams from writing Assembler implementations almost
+45 years ago. Claude.ai was able to translate those Assembler routines — particularly the
+underdocumented IND$FILE file transfer protocol — into Java, and to interpret the logic well
+enough to produce a working implementation.
+
+The development became a multi-AI collaboration:
+- **Claude.ai** — primary architecture and protocol implementation; translated 45-year-old Assembler
+- **ChatGPT** — tcpdump analysis and protocol troubleshooting
+- **Google Gemini** — UI polish and layout
+- **IBM Bob** — protocol conformance (GA23-0059), code cleanup, and documentation
+
+The project eventually grew beyond its original scope and became material for a **VM Workshop presentation** on AI-assisted mainframe development.
+
+---
+
+## Acknowledgements
+
+- Protocol references: IBM GA23-0059 *3270 Data Stream Programmer's Reference*, RFC 2355 (*TN3270E*)
+- IND$FILE protocol reverse-engineered from my Assembler implementation for RXLDEV written c. 1980
+
+---
+
+*Arty Ecock — November 2025*

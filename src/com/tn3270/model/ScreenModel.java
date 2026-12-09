@@ -46,8 +46,17 @@ public class ScreenModel {
 		if (dim == null)
 			dim = new Dimension(80, 24);
 
-		this.primaryCols = 80;
-		this.primaryRows = 24;
+		// For models whose alternate size equals their only real size (3290/DYNAMIC),
+		// set primary == alternate so that an Erase Write (which switches to primary)
+		// never shrinks the screen back to the default 24x80.
+		// For all other models the primary is the standard 24x80 partition.
+		if (dim.width != 80 || dim.height != 24) {
+			this.primaryCols = dim.width;
+			this.primaryRows = dim.height;
+		} else {
+			this.primaryCols = 80;
+			this.primaryRows = 24;
+		}
 		this.alternateCols = dim.width;
 		this.alternateRows = dim.height;
 

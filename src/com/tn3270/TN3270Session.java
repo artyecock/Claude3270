@@ -453,13 +453,15 @@ public class TN3270Session extends JPanel implements KeyListener {
 		this.statusBar = new StatusBar();
 		add(statusBar, BorderLayout.SOUTH);
 
-		// FIX: Auto-apply Amber theme for 3290 Plasma displays
+		// Auto-apply Amber theme for 3290 Plasma displays.
+		// Only fall through to applyDefaultScheme() for other models — the user's
+		// saved default must not silently overwrite the model-specific colour.
 		if ("3290".equals(this.modelName)) {
 			applyColorScheme("Amber on Black");
+		} else {
+			// Apply user-designated default scheme for all other models.
+			applyDefaultScheme();
 		}
-
-		// NEW: Apply user-designated default scheme (Overrides specific model defaults)
-		applyDefaultScheme();
 
 		// blinkTimer = new Timer(500, e -> terminalPanel.repaint());
 		// blinkTimer.start();
@@ -3054,12 +3056,18 @@ private void sendReadBuffer() {
 	        // Query Reply Summary (QCODE 0x80)
 	        // Lists the Query Reply types this terminal will supply.
 	        // ---------------------------------------------------------------------
-	        // GA23-0059 §6.6: Every QCODE listed here MUST have a corresponding reply
-	        // in this response.  0xB0–0xB6 were advertised but never replied, causing
-	        // some hosts to hang waiting for them.  Removed.
-	        // Length = 4 (header) + 12 QCODEs = 16 = 0x0010.
+	        // NOTE: 0xB0–0xB6 (IBM Auxiliary Device, Begin/End of File, Data Chaining,
+	        // Data Streams, IBM Summary, IBM Defined Data Stream) are included here but
+	        // do NOT require individual structured-field replies.  z/VM reads their
+	        // presence in the Summary list as a capability bitmask — specifically it
+	        // checks for 0xB0 (Auxiliary Device) and 0xB4 (IBM Summary) to decide
+	        // whether to use Erase Write Alternate (targeting the full 160×62 partition)
+	        // vs. plain Erase Write (treating the terminal as 24×80).  Removing them
+	        // caused z/VM to send a plain Erase Write, which wraps incorrectly onto a
+	        // 160-column buffer and produces a "split" display.
+	        // Length = 4 (header) + 20 QCODEs = 24 = 0x0018.
 	        baos.write(new byte[] {
-	            0x00, 0x10,                         // length = 16
+	            0x00, 0x18,                         // length = 24
 	            (byte) 0x81, (byte) 0x80,           // Query Reply + Summary
 	            (byte) 0x81,                       // Usable Area
 	            (byte) 0x84,                       // Character Sets
@@ -3067,14 +3075,20 @@ private void sendReadBuffer() {
 	            (byte) 0x86,                       // Highlighting
 	            (byte) 0x87,                       // Reply Modes
 	            (byte) 0x88,                       // Field Outlining / OEM
-	            (byte) 0x8C,                       // (additional)
-	            (byte) 0x8F,                       // (additional)
+	            (byte) 0x8C,                       //
+	            (byte) 0x8F,                       //
 	            (byte) 0x95,                       // DDM
-	            (byte) 0x99,                       // (additional)
-	            (byte) 0x9D,                       // (additional)
+	            (byte) 0x99,                       //
+	            (byte) 0x9D,                       //
 	            (byte) 0xA6,                       // Implicit Partition
-	            (byte) 0xA8,                       // (additional)
-	            (byte) 0xAB                        // (additional)
+	            (byte) 0xA8,                       //
+	            (byte) 0xAB,                       //
+	            (byte) 0xB0,                       // IBM Auxiliary Device (capability flag for z/VM)
+	            (byte) 0xB1,                       // Begin/End of File
+	            (byte) 0xB2,                       // Data Chaining
+	            (byte) 0xB3,                       // Data Streams
+	            (byte) 0xB4,                       // IBM Summary (capability flag for z/VM)
+	            (byte) 0xB6                        // IBM Defined Data Stream
 	        });
 
 	        // ---------------------------------------------------------------------
