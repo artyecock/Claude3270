@@ -3132,13 +3132,14 @@ private void sendReadBuffer() {
 	        //   SET-ID 0x00 = default (host-code-page) set, FLAGS 0x00, LCID 0x00
 	        // Header: FLAGS(1) + SDW(1) + SSW(1) + SLW(1) = 4 bytes after QCODE.
 	        // Total = 4 (length field) + 4 (header after QCODE) + 8 (one descriptor) = 16 = 0x0010.
+	        // GA23-0059 §6.17: FLAGS=0x00 means no Charset Descriptors follow.
+	        // Length = 4 (length+QCODE) + 4 (FLAGS/SDW/SSW/SLW) = 8 = 0x0008.
+	        // Matches x3270's reply exactly; the trailing 8 zero bytes were non-conforming.
 	        baos.write(new byte[] {
-	            0x00, 0x10,                         // length = 16
+	            0x00, 0x08,                         // length = 8
 	            (byte) 0x81, (byte) 0x84,           // Query Reply + Character Sets
-	            0x00,                               // flags
-	            0x0A, 0x00, 0x00,                   // SDW / SSW / SLW
-	            // Default charset descriptor (SET-ID=0x00, FLAGS=0x00, LCID=0x00)
-	            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+	            0x00,                               // FLAGS: no loadable sets, no descriptors
+	            0x0A, 0x00, 0x00                    // SDW / SSW / SLW
 	        });
 
 	        // ---------------------------------------------------------------------
