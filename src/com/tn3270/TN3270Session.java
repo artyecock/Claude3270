@@ -402,6 +402,8 @@ public class TN3270Session extends JPanel implements KeyListener {
 	private CursorStyle cursorStyle = CursorStyle.BLOCK;
 
 	private Map<Integer, KeyMapping> keyMap = new HashMap<>();
+	/** Alt-modified key mappings: key = VK_ code, value = KeyMapping to invoke when Alt is held. */
+	private Map<Integer, KeyMapping> altKeyMap = new HashMap<>();
 	private Map<Character, Character> inputCharMap = new HashMap<>();
 	private static final String KEYMAP_FILE = System.getProperty("user.home") + File.separator + ".tn3270keymap";
 
@@ -412,7 +414,7 @@ public class TN3270Session extends JPanel implements KeyListener {
 	private int scrollForwardAid = AID_PF20; // 0xC8
 
 	public static class KeyMapping implements Serializable {
-		private static final long serialVersionUID = 1L;
+		private static final long serialVersionUID = 2L;
 		public char character;
 		public Integer aid;
 		public String description;
@@ -634,6 +636,10 @@ public class TN3270Session extends JPanel implements KeyListener {
 		return keyMap;
 	}
 
+	public Map<Integer, KeyMapping> getAltKeyMap() {
+		return altKeyMap;
+	}
+
 	public Map<Character, Character> getInputCharMap() {
 		return inputCharMap;
 	}
@@ -779,14 +785,20 @@ public class TN3270Session extends JPanel implements KeyListener {
 
 			Map<Character, Character> cm = (Map<Character, Character>) i.readObject();
 			inputCharMap.putAll(cm);
-			// NEW: Load scroll-back keys (with defaults if not present)
 			try {
 				scrollBackAid = i.readInt();
 				scrollForwardAid = i.readInt();
 			} catch (Exception e) {
-				// Old file format - use defaults
 				scrollBackAid = AID_PF19;
 				scrollForwardAid = AID_PF20;
+			}
+			// Alt-key map — present only in newer save files
+			try {
+				Map<Integer, KeyMapping> am = (Map<Integer, KeyMapping>) i.readObject();
+				altKeyMap.clear();
+				altKeyMap.putAll(am);
+			} catch (Exception e) {
+				// old file — no alt map, that's fine
 			}
 		} catch (Exception e) {
 		}
@@ -796,9 +808,9 @@ public class TN3270Session extends JPanel implements KeyListener {
 		try (ObjectOutputStream o = new ObjectOutputStream(new FileOutputStream(KEYMAP_FILE))) {
 			o.writeObject(new HashMap<>(keyMap));
 			o.writeObject(inputCharMap);
-			// NEW: Save scroll-back keys
 			o.writeInt(scrollBackAid);
 			o.writeInt(scrollForwardAid);
+			o.writeObject(new HashMap<>(altKeyMap));
 		} catch (Exception e) {
 		}
 	}
@@ -2023,9 +2035,10 @@ private static boolean isValidGECode(int value) {
 // Private-use Unicode markers keep 3270 format-control characters distinct
 // from ordinary Unicode text (notably '?' versus EBCDIC SUB X'3F'). NUL
 // remains Java '\0' because it is also the presentation-space null value.
-private static final char FC_SUB = '\uE000';
-private static final char FC_DUP = '\uE001';
-private static final char FC_FM  = '\uE002';
+private static final char FC_SUB  = '\uE000';
+private static final char FC_DUP  = '\uE001';
+private static final char FC_FM   = '\uE002';
+private static final byte CHARSET_DEFAULT = 0x00;
 private static final char FC_FF  = '\uE003';
 private static final char FC_CR  = '\uE004';
 private static final char FC_NL  = '\uE005';
@@ -4404,32 +4417,75 @@ private void sendReadBuffer() {
 	    }
 
 	    int keyCode = e.getKeyCode();
-		if (keyCode == KeyEvent.VK_CONTROL || keyCode == KeyEvent.VK_META || keyCode == KeyEvent.VK_ALT
-				|| keyCode == KeyEvent.VK_SHIFT)
-			return;
-		boolean isModifier = e.isControlDown() || e.isMetaDown();
-		if (isModifier) {
-			if (e.getKeyCode() == KeyEvent.VK_C) {
-				copySelection();
-				return;
-			}
-			if (e.getKeyCode() == KeyEvent.VK_V) {
-				pasteFromClipboard();
-				return;
-			}
-			if (e.getKeyCode() == KeyEvent.VK_A) {
-				selectAll();
-				return;
-			}
-			if (e.getKeyCode() == KeyEvent.VK_EQUALS) {
-				changeFontSize(2);
-				return;
-			}
-			if (e.getKeyCode() == KeyEvent.VK_MINUS) {
-				changeFontSize(-2);
-				return;
-			}
-		}
+	 if (keyCode == KeyEvent.VK_CONTROL || keyCode == KeyEvent.VK_META || keyCode == KeyEvent.VK_ALT
+	   || keyCode == KeyEvent.VK_SHIFT)
+	  return;
+	 boolean isCtrlOrMeta = e.isControlDown() || e.isMetaDown();
+	 if (isCtrlOrMeta) {
+	  if (e.getKeyCode() == KeyEvent.VK_C) {
+	   copySelection();
+	   return;
+	  }
+	  if (e.getKeyCode() == KeyEvent.VK_V) {
+	   pasteFromClipboard();
+	   return;
+	  }
+	  if (e.getKeyCode() == KeyEvent.VK_A) {
+	   selectAll();
+	   return;
+	  }
+	  if (e.getKeyCode() == KeyEvent.VK_EQUALS) {
+	   changeFontSize(2);
+	   return;
+	  }
+	  if (e.getKeyCode() == KeyEvent.VK_MINUS) {
+	   changeFontSize(-2);
+	   return;
+	  }
+	  // Ctrl/Meta + anything else is an emulator shortcut — don't pass to host.
+	  return;
+	 }
+	 // Alt / Option key: consult altKeyMap before the regular dispatch path.
+	 if (e.isAltDown()) {
+	  KeyMapping altMapping = altKeyMap.get(keyCode);
+	  if (altMapping != null) {
+	   if (terminalPanel.hasSelection())
+	    terminalPanel.clearSelection();
+	   if (!keyboardLocked && connected) {
+	    if (altMapping.aid != null) {
+	    	if ("EraseEOF".equals(altMapping.description))
+	    		eraseToEndOfField();
+	    	else if ("DUP".equals(altMapping.description))
+	    		typeSpecialChar(FC_DUP, CHARSET_DEFAULT);
+	    	else if ("FM".equals(altMapping.description))
+	    		typeSpecialChar(FC_FM, CHARSET_DEFAULT);
+	    	else if ("DELETE".equals(altMapping.description))
+	    		deleteCharAtCursor();
+	    	else if ("BACKTAB".equals(altMapping.description))
+	    		tabToPreviousField();
+	    	else
+	    		sendAID(altMapping.aid);
+	    } else {
+	    	// character mapping via alt layer — feed through keyTyped logic
+	    	char c = inputCharMap.getOrDefault(altMapping.character, altMapping.character);
+	    	if (c >= 32) {
+	    		int cPos = screenModel.getCursorPos();
+	    		if (!screenModel.isProtected(cPos)) {
+	    			screenModel.setChar(cPos, c);
+	    			screenModel.setModified(cPos);
+	    			moveCursorX(1);
+	    			terminalPanel.repaint();
+	    		} else if (enableSound)
+	    			Toolkit.getDefaultToolkit().beep();
+	    	}
+	    }
+	   } else if (enableSound)
+	    Toolkit.getDefaultToolkit().beep();
+	   return;
+	  }
+	  // No alt mapping — swallow the event (don't let unmapped Alt combos reach the host)
+	  return;
+	 }
 		if (terminalPanel.hasSelection())
 			terminalPanel.clearSelection();
 
@@ -4471,6 +4527,14 @@ private void sendReadBuffer() {
 			if (mapping.aid != null) {
 				if ("EraseEOF".equals(mapping.description))
 					eraseToEndOfField();
+				else if ("DUP".equals(mapping.description))
+					typeSpecialChar(FC_DUP, CHARSET_DEFAULT);
+				else if ("FM".equals(mapping.description))
+					typeSpecialChar(FC_FM, CHARSET_DEFAULT);
+				else if ("DELETE".equals(mapping.description))
+					deleteCharAtCursor();
+				else if ("BACKTAB".equals(mapping.description))
+					tabToPreviousField();
 				else
 					sendAID(mapping.aid);
 				return;
@@ -4800,6 +4864,56 @@ private void sendReadBuffer() {
 			}
 		} while (p != start);
 		screenModel.setCursorPos(start);
+		terminalPanel.repaint();
+		updateStatusBar();
+	}
+
+	/**
+	 * Places a special format-control character (DUP or FM) at the cursor position
+	 * and advances the cursor, identical to how keyTyped handles normal characters.
+	 */
+	public void typeSpecialChar(char fc, byte charset) {
+		if (keyboardLocked || !connected)
+			return;
+		int cPos = screenModel.getCursorPos();
+		if (screenModel.isProtected(cPos)) {
+			if (enableSound)
+				Toolkit.getDefaultToolkit().beep();
+			return;
+		}
+		screenModel.setChar(cPos, fc);
+		screenModel.setCharset(cPos, charset);
+		screenModel.setModified(cPos);
+		moveCursorX(1);
+		terminalPanel.repaint();
+	}
+
+	/**
+	 * Deletes the character at the cursor position and shifts the rest of the
+	 * field left, leaving a null at the end. 3270 Delete key behaviour.
+	 */
+	public void deleteCharAtCursor() {
+		if (keyboardLocked || !connected)
+			return;
+		int cPos = screenModel.getCursorPos();
+		if (screenModel.isProtected(cPos) || screenModel.isFieldStart(cPos)) {
+			if (enableSound)
+				Toolkit.getDefaultToolkit().beep();
+			return;
+		}
+		int sz = screenModel.getSize();
+		int fieldEnd = screenModel.findNextField(cPos);
+		int p = cPos;
+		while (true) {
+			int next = (p + 1) % sz;
+			if (next == fieldEnd || screenModel.isFieldStart(next)) {
+				screenModel.setChar(p, '\0');
+				break;
+			}
+			screenModel.setChar(p, screenModel.getChar(next));
+			p = next;
+		}
+		screenModel.setModified(cPos);
 		terminalPanel.repaint();
 		updateStatusBar();
 	}

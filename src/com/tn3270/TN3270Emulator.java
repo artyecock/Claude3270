@@ -82,6 +82,7 @@ public class TN3270Emulator extends JFrame {
 
 	private ViewMode currentViewMode = ViewMode.TABS;
 	private final List<TN3270Session> activeSessions = new ArrayList<>();
+	private TN3270Session lastFocusedSession = null;
 	private JPanel mainContentPanel;
 
 	// UI References (Class-level to allow syncing)
@@ -156,7 +157,10 @@ public class TN3270Emulator extends JFrame {
 	private void setupGlobalHandlers() {
 		addWindowFocusListener(new WindowAdapter() {
 			public void windowGainedFocus(WindowEvent e) {
-				TN3270Session s = getCurrentSession();
+				// Restore focus to the last active session rather than defaulting to index 0.
+				TN3270Session s = (lastFocusedSession != null && activeSessions.contains(lastFocusedSession))
+						? lastFocusedSession
+						: getCurrentSession();
 				if (s != null)
 					s.requestFocusInWindow();
 			}
@@ -287,6 +291,7 @@ public class TN3270Emulator extends JFrame {
 	}
 
 	private void selectSession(TN3270Session session) {
+		lastFocusedSession = session;
 		if (currentViewMode == ViewMode.TABS && mainContentPanel.getComponentCount() > 0) {
 			Component c = mainContentPanel.getComponent(0);
 			if (c instanceof JTabbedPane) {
@@ -764,13 +769,14 @@ public class TN3270Emulator extends JFrame {
 			tileWrapper.add(session, BorderLayout.CENTER);
 
 			// Focus Highlighting Logic
-			FocusListener focusHighlighter = new FocusAdapter() {
-				public void focusGained(FocusEvent e) {
-					tileWrapper.setBorder(BorderFactory.createLineBorder(activeBorder, 3));
-					btnFocus.setText("ACTIVE");
-					btnFocus.setForeground(new Color(0, 150, 0));
-					btnFocus.setBorder(new LineBorder(new Color(0, 150, 0), 1));
-				}
+				FocusListener focusHighlighter = new FocusAdapter() {
+					public void focusGained(FocusEvent e) {
+						lastFocusedSession = session;
+						tileWrapper.setBorder(BorderFactory.createLineBorder(activeBorder, 3));
+						btnFocus.setText("ACTIVE");
+						btnFocus.setForeground(new Color(0, 150, 0));
+						btnFocus.setBorder(new LineBorder(new Color(0, 150, 0), 1));
+					}
 
 				public void focusLost(FocusEvent e) {
 					// tileWrapper.setBorder(BorderFactory.createLineBorder(inactiveBorder, 1));

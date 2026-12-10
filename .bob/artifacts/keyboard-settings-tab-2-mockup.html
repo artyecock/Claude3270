@@ -1,0 +1,449 @@
+
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Keyboard Settings — Tab 2 Mockup</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 24px;
+    background: #d0d0d0;
+    font-family: -apple-system, "Segoe UI", system-ui, sans-serif;
+    font-size: 13px;
+  }
+
+  /* ── Outer dialog chrome ── */
+  .dialog {
+    width: 820px;
+    margin: 0 auto;
+    background: #f0f0f0;
+    border: 2px solid #888;
+    border-radius: 4px;
+    box-shadow: 4px 4px 16px rgba(0,0,0,0.4);
+    overflow: hidden;
+  }
+  .dialog-title-bar {
+    background: #2d2d30;
+    color: #fff;
+    padding: 6px 12px;
+    font-weight: bold;
+    font-size: 13px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .dialog-title-bar .win-btn {
+    width: 14px; height: 14px;
+    border-radius: 50%;
+    display: inline-block;
+    margin-left: 5px;
+    background: #666;
+  }
+  .dialog-header {
+    background: #2d2d30;
+    color: #fff;
+    padding: 8px 14px;
+    font-size: 13px;
+    font-weight: bold;
+  }
+
+  /* ── Tabs ── */
+  .tab-bar {
+    display: flex;
+    background: #ccc;
+    border-bottom: 2px solid #999;
+    padding: 0 8px;
+    gap: 2px;
+    padding-top: 6px;
+  }
+  .tab {
+    padding: 5px 14px;
+    background: #bbb;
+    border: 1px solid #999;
+    border-bottom: none;
+    border-radius: 4px 4px 0 0;
+    cursor: default;
+    font-size: 12px;
+    color: #333;
+  }
+  .tab.active {
+    background: #f0f0f0;
+    border-bottom: 2px solid #f0f0f0;
+    font-weight: bold;
+    color: #000;
+    margin-bottom: -2px;
+  }
+
+  /* ── Tab content ── */
+  .tab-content {
+    background: #dce0e5;
+    padding: 14px 16px 10px;
+  }
+
+  /* ── Inline translate bar ── */
+  .translate-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: #c8cdd4;
+    border: 1px solid #aab0b8;
+    border-radius: 4px;
+    padding: 7px 12px;
+    margin-bottom: 12px;
+    font-size: 12px;
+  }
+  .translate-bar label { color: #333; white-space: nowrap; font-weight: bold; }
+  .translate-bar .tbox {
+    width: 44px;
+    height: 26px;
+    border: 1px solid #999;
+    border-radius: 3px;
+    background: #fff;
+    text-align: center;
+    font-size: 15px;
+    font-family: "Consolas", monospace;
+    color: #222;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .translate-bar .tbox.filled { background: #fffff0; border-color: #c8b040; }
+  .translate-bar .arrow { font-size: 16px; color: #555; }
+  .translate-bar .tbox-out { background: #f0fff4; border-color: #50a060; }
+  .translate-bar .apply-btn {
+    padding: 4px 12px;
+    background: linear-gradient(to bottom, #4a90d0, #2a68b0);
+    border: 1px solid #1a4880;
+    border-bottom-width: 2px;
+    border-radius: 3px;
+    color: #fff;
+    font-size: 12px;
+    cursor: default;
+  }
+  .translate-bar .clear-btn {
+    padding: 4px 10px;
+    background: linear-gradient(to bottom, #f0f0f0, #d8d8d8);
+    border: 1px solid #999;
+    border-bottom-width: 2px;
+    border-radius: 3px;
+    color: #a00;
+    font-size: 12px;
+    cursor: default;
+  }
+  .translate-bar .hint {
+    color: #666;
+    font-size: 11px;
+    font-style: italic;
+    margin-left: 4px;
+  }
+
+  /* ── Legend ── */
+  .legend {
+    display: flex;
+    gap: 16px;
+    font-size: 11px;
+    color: #555;
+    margin-bottom: 10px;
+    padding: 5px 8px;
+    background: #cdd1d6;
+    border-radius: 3px;
+    border: 1px solid #b8bcc0;
+    flex-wrap: wrap;
+  }
+  .legend-dot {
+    width: 10px; height: 10px;
+    border-radius: 2px;
+    display: inline-block;
+    margin-right: 4px;
+    vertical-align: middle;
+  }
+
+  /* ── Section label ── */
+  .section-label {
+    font-size: 10px;
+    font-weight: bold;
+    color: #555;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    margin: 0 0 5px 2px;
+  }
+
+  /* ── Key base ── */
+  .key {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    background: linear-gradient(to bottom, #f8f8f8, #e0e0e0);
+    border: 1px solid #aaa;
+    border-bottom: 3px solid #888;
+    border-radius: 4px;
+    cursor: pointer;
+    text-align: center;
+    line-height: 1.2;
+    position: relative;
+    width: 50px;
+    height: 46px;
+    font-size: 13px;
+    font-weight: bold;
+  }
+  .key:hover { background: linear-gradient(to bottom, #fff, #e8e8e8); }
+  .key .sub {
+    font-size: 8px;
+    font-weight: normal;
+    color: #888;
+    margin-top: 1px;
+  }
+
+  /* Colour variants — same palette as Tab 1 */
+  .key-letter {
+    background: linear-gradient(to bottom, #e0e0e0, #c8c8c8);
+    border-color: #999; border-bottom-color: #777;
+    color: #333;
+    font-size: 12px;
+  }
+  .key-letter .sub { color: #666; }
+
+  .key-digit {
+    background: linear-gradient(to bottom, #fff0cc, #f0d888);
+    border-color: #c8a840; border-bottom-color: #a88820;
+    color: #4a3000;
+  }
+  .key-digit .sub { color: #7a5800; }
+
+  .key-symbol {
+    background: linear-gradient(to bottom, #d8e8f8, #b8d0ee);
+    border-color: #7aA0cc; border-bottom-color: #5588bb;
+    color: #0a3060;
+  }
+  .key-symbol .sub { color: #3a5888; }
+
+  /* Mapped — green glow */
+  .key.mapped {
+    border-color: #00b050;
+    border-bottom-color: #008040;
+    box-shadow: 0 0 0 2px rgba(0,180,80,0.5);
+  }
+  .key .mapped-arrow {
+    font-size: 8px;
+    color: #006030;
+    font-weight: bold;
+    line-height: 1.1;
+  }
+
+  /* Shift toggle */
+  .shift-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 80px;
+    height: 46px;
+    background: linear-gradient(to bottom, #e8d8f8, #cca8e8);
+    border: 1px solid #9960cc;
+    border-bottom: 3px solid #7744aa;
+    border-radius: 4px;
+    color: #3a0070;
+    font-weight: bold;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .shift-btn.active {
+    background: linear-gradient(to bottom, #cca8e8, #9960cc);
+    color: #fff;
+    border-color: #6633aa;
+    box-shadow: inset 0 2px 4px rgba(0,0,0,0.3);
+  }
+
+  /* Row layout */
+  .kb-row {
+    display: flex;
+    gap: 4px;
+    margin-bottom: 5px;
+    align-items: flex-end;
+  }
+
+  /* ── Footer ── */
+  .dialog-footer {
+    background: #e8e8e8;
+    border-top: 1px solid #bbb;
+    padding: 8px 14px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 11px;
+  }
+  .footer-hint { color: #555; }
+  .footer-hint span {
+    display: inline-block;
+    width: 10px; height: 10px;
+    background: #00b050;
+    border: 1px solid #008040;
+    border-radius: 2px;
+    margin-right: 4px;
+    vertical-align: middle;
+  }
+  .btn-row { display: flex; gap: 6px; }
+  .dlg-btn {
+    padding: 4px 14px;
+    font-size: 12px;
+    border: 1px solid #999;
+    border-bottom: 2px solid #777;
+    background: linear-gradient(to bottom, #f0f0f0, #d8d8d8);
+    border-radius: 3px;
+    cursor: default;
+    color: #222;
+  }
+  .dlg-btn.primary {
+    background: linear-gradient(to bottom, #4a90d0, #2a68b0);
+    border-color: #1a4880;
+    color: #fff;
+  }
+  .dlg-btn.danger { color: #a00; }
+
+  .annotation {
+    font-size: 10px;
+    color: #666;
+    font-style: italic;
+    margin: 6px 0 0 2px;
+  }
+</style>
+</head>
+<body>
+
+<div class="dialog">
+
+  <div class="dialog-title-bar">
+    Keyboard Remapping
+    <div>
+      <span class="win-btn" style="background:#e05050"></span>
+      <span class="win-btn" style="background:#e0a030"></span>
+      <span class="win-btn" style="background:#50b050"></span>
+    </div>
+  </div>
+
+  <div class="dialog-header">Configure your keyboard interaction.</div>
+
+  <div class="tab-bar">
+    <div class="tab">1. Map 3270 Functions</div>
+    <div class="tab active">2. Translate PC Characters</div>
+  </div>
+
+  <div class="tab-content">
+
+    
+    <div class="translate-bar">
+      <label>When I type:</label>
+      <div class="tbox filled">^</div>
+      <span class="arrow">→</span>
+      <label>send instead:</label>
+      <div class="tbox tbox-out">¬</div>
+      <div class="apply-btn">Apply</div>
+      <div class="clear-btn">Clear</div>
+      <span class="hint">Or click any key below, then pick a symbol.</span>
+    </div>
+
+    
+    <div class="legend">
+      <span><span class="legend-dot" style="background:#f0d888;border:1px solid #c8a840"></span>Digits</span>
+      <span><span class="legend-dot" style="background:#b8d0ee;border:1px solid #7aA0cc"></span>Symbols &amp; Punctuation</span>
+      <span><span class="legend-dot" style="background:#c8c8c8;border:1px solid #999"></span>Letters</span>
+      <span><span class="legend-dot" style="background:#cca8e8;border:1px solid #9960cc"></span>Shift</span>
+      <span><span class="legend-dot" style="background:#00b050;border:1px solid #008040"></span> = Translated</span>
+    </div>
+
+    
+    <div class="section-label">Number Row</div>
+    <div class="kb-row">
+      <div class="key key-symbol mapped">`<div class="sub">` → ¬</div><div class="mapped-arrow">¬</div></div>
+      <div class="key key-digit">1<div class="sub"> </div></div>
+      <div class="key key-digit">2<div class="sub"> </div></div>
+      <div class="key key-digit">3<div class="sub"> </div></div>
+      <div class="key key-digit">4<div class="sub"> </div></div>
+      <div class="key key-digit">5<div class="sub"> </div></div>
+      <div class="key key-digit mapped">6<div class="sub">^ → ¬</div><div class="mapped-arrow">^→¬</div></div>
+      <div class="key key-digit">7<div class="sub"> </div></div>
+      <div class="key key-digit">8<div class="sub"> </div></div>
+      <div class="key key-digit">9<div class="sub"> </div></div>
+      <div class="key key-digit">0<div class="sub"> </div></div>
+      <div class="key key-symbol">-<div class="sub"> </div></div>
+      <div class="key key-symbol">=<div class="sub"> </div></div>
+    </div>
+
+    
+    <div class="section-label">Top Letter Row</div>
+    <div class="kb-row">
+      <div class="key key-letter" style="font-size:11px">q<div class="sub"> </div></div>
+      <div class="key key-letter" style="font-size:11px">w<div class="sub"> </div></div>
+      <div class="key key-letter" style="font-size:11px">e<div class="sub"> </div></div>
+      <div class="key key-letter" style="font-size:11px">r<div class="sub"> </div></div>
+      <div class="key key-letter" style="font-size:11px">t<div class="sub"> </div></div>
+      <div class="key key-letter" style="font-size:11px">y<div class="sub"> </div></div>
+      <div class="key key-letter" style="font-size:11px">u<div class="sub"> </div></div>
+      <div class="key key-letter" style="font-size:11px">i<div class="sub"> </div></div>
+      <div class="key key-letter" style="font-size:11px">o<div class="sub"> </div></div>
+      <div class="key key-letter" style="font-size:11px">p<div class="sub"> </div></div>
+      <div class="key key-symbol">[<div class="sub"> </div></div>
+      <div class="key key-symbol">]<div class="sub"> </div></div>
+      <div class="key key-symbol mapped">\ <div class="sub">\ → ¢</div><div class="mapped-arrow">¢</div></div>
+    </div>
+
+    
+    <div class="section-label">Home Row</div>
+    <div class="kb-row">
+      <div class="key key-letter" style="font-size:11px">a<div class="sub"> </div></div>
+      <div class="key key-letter" style="font-size:11px">s<div class="sub"> </div></div>
+      <div class="key key-letter" style="font-size:11px">d<div class="sub"> </div></div>
+      <div class="key key-letter" style="font-size:11px">f<div class="sub"> </div></div>
+      <div class="key key-letter" style="font-size:11px">g<div class="sub"> </div></div>
+      <div class="key key-letter" style="font-size:11px">h<div class="sub"> </div></div>
+      <div class="key key-letter" style="font-size:11px">j<div class="sub"> </div></div>
+      <div class="key key-letter" style="font-size:11px">k<div class="sub"> </div></div>
+      <div class="key key-letter" style="font-size:11px">l<div class="sub"> </div></div>
+      <div class="key key-symbol">;<div class="sub"> </div></div>
+      <div class="key key-symbol">'<div class="sub"> </div></div>
+    </div>
+
+    
+    <div class="section-label">Bottom Row</div>
+    <div class="kb-row">
+      <div class="shift-btn">⇧ Shift</div>
+      <div class="key key-letter" style="font-size:11px">z<div class="sub"> </div></div>
+      <div class="key key-letter" style="font-size:11px">x<div class="sub"> </div></div>
+      <div class="key key-letter" style="font-size:11px">c<div class="sub"> </div></div>
+      <div class="key key-letter" style="font-size:11px">v<div class="sub"> </div></div>
+      <div class="key key-letter" style="font-size:11px">b<div class="sub"> </div></div>
+      <div class="key key-letter" style="font-size:11px">n<div class="sub"> </div></div>
+      <div class="key key-letter" style="font-size:11px">m<div class="sub"> </div></div>
+      <div class="key key-symbol">,<div class="sub"> </div></div>
+      <div class="key key-symbol">.<div class="sub"> </div></div>
+      <div class="key key-symbol">/<div class="sub"> </div></div>
+    </div>
+
+    <div class="annotation">Toggle Shift to map shifted characters (e.g. ^ instead of 6). Click any key to set a translation, or type directly in the fields above.</div>
+
+  </div>
+
+  <div class="dialog-footer">
+    <div class="footer-hint">
+      <span></span>Green outline = translation active. Click to change or clear.
+    </div>
+    <div class="btn-row">
+      <div class="dlg-btn danger">Reset Defaults</div>
+      <div class="dlg-btn">Cancel</div>
+      <div class="dlg-btn primary">Save &amp; Close</div>
+    </div>
+  </div>
+
+</div>
+
+<div style="max-width:820px;margin:20px auto;font-size:12px;color:#555;line-height:1.8">
+  <strong>Changes from current Tab 2:</strong><br />
+  • Stub buttons (Bksp, Tab, Caps, Enter) removed — no dead/greyed keys cluttering the layout.<br />
+  • Colour groups match Tab 1: gold=digits, blue=symbols/punctuation, grey=letters, purple=Shift.<br />
+  • Inline translate bar at the top — type source/target directly or use the key grid below. No second popup required for the common case.<br />
+  • Mapped keys show the translation inline on the key face (e.g. "^ → ¬") — same green-glow convention as Tab 1.<br />
+  • Section labels added for orientation — same style as Tab 1.<br />
+  • SpecialCharPalette popup is still available when clicking a key (for symbol browsing), but the hex-entry path is now the inline bar above.
+</div>
+
+</body>
+</html>

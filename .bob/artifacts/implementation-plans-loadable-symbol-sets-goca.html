@@ -1,0 +1,501 @@
+
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Loadable Symbol Sets &amp; GOCA — Implementation Plans</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, "Segoe UI", system-ui, sans-serif;
+    font-size: 14px;
+    line-height: 1.6;
+    color: #1f2328;
+    background: #ffffff;
+    margin: 0;
+    padding: 32px 24px 48px;
+  }
+  .wrapper { max-width: 760px; margin: 0 auto; }
+  h1 { font-size: 22px; font-weight: 700; margin: 0 0 4px; }
+  .subtitle { color: #57606a; font-size: 13px; margin: 0 0 36px; }
+  h2 { font-size: 17px; font-weight: 700; margin: 36px 0 12px; border-bottom: 2px solid #e5e7eb; padding-bottom: 6px; }
+  h3 { font-size: 14px; font-weight: 700; margin: 20px 0 6px; color: #3b82d4; }
+  h4 { font-size: 13px; font-weight: 700; margin: 14px 0 4px; color: #1f2328; }
+  p { margin: 0 0 10px; }
+  ul, ol { margin: 0 0 10px; padding-left: 22px; }
+  li { margin-bottom: 4px; }
+  code {
+    font-family: "SF Mono", "Consolas", "Menlo", monospace;
+    font-size: 12px;
+    background: #f7f8fa;
+    border: 1px solid #e5e7eb;
+    border-radius: 3px;
+    padding: 1px 5px;
+    color: #1f2328;
+  }
+  pre {
+    background: #f7f8fa;
+    border: 1px solid #e5e7eb;
+    border-radius: 4px;
+    padding: 12px 14px;
+    font-family: "SF Mono", "Consolas", "Menlo", monospace;
+    font-size: 12px;
+    overflow-x: auto;
+    margin: 8px 0 12px;
+    line-height: 1.5;
+  }
+  .effort-badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 10px;
+    font-size: 11px;
+    font-weight: 600;
+    vertical-align: middle;
+    margin-left: 6px;
+  }
+  .low    { background: #dcfce7; color: #166534; }
+  .med    { background: #fef9c3; color: #854d0e; }
+  .high   { background: #fee2e2; color: #991b1b; }
+  .xhigh  { background: #fce7f3; color: #9d174d; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+    margin: 10px 0 16px;
+  }
+  th {
+    text-align: left;
+    background: #f7f8fa;
+    border: 1px solid #e5e7eb;
+    padding: 6px 10px;
+    font-weight: 600;
+  }
+  td {
+    border: 1px solid #e5e7eb;
+    padding: 6px 10px;
+    vertical-align: top;
+  }
+  .phase-block {
+    border-left: 4px solid #3b82d4;
+    padding: 10px 14px;
+    background: #f7f8fa;
+    margin: 10px 0 16px;
+    border-radius: 0 4px 4px 0;
+  }
+  .phase-block.orange { border-color: #f97316; }
+  .phase-block.purple { border-color: #7c5cd8; }
+  .note {
+    border: 1px solid #e5e7eb;
+    border-left: 4px solid #57606a;
+    background: #f7f8fa;
+    padding: 8px 12px;
+    border-radius: 0 4px 4px 0;
+    color: #57606a;
+    font-size: 13px;
+    margin: 10px 0 14px;
+  }
+  .sep { border: none; border-top: 2px solid #e5e7eb; margin: 40px 0; }
+  .footer {
+    text-align: center;
+    color: #57606a;
+    font-size: 12px;
+    border-top: 1px solid #e5e7eb;
+    padding-top: 16px;
+    margin-top: 48px;
+  }
+</style>
+</head>
+<body>
+<div class="wrapper">
+
+<h1>Implementation Plans</h1>
+<p class="subtitle">Claude3270 — Loadable Symbol Sets &amp; GOCA Support · December 2026</p>
+
+
+<h2>Part 1 — Loadable Symbol Sets (LSS)</h2>
+
+
+<h3>Background</h3>
+<p>
+  The emulator already supports two hard-coded character sets: <code>0x00</code> (default EBCDIC/CP037, in
+  <code>EBCDIC.EBCDIC_TO_ASCII</code>) and <code>0xF1</code> (APL, in <code>EBCDIC.EBCDIC_TO_APL</code>).
+  A <strong>Loadable Symbol Set</strong> (LSS) is any character set whose glyph bitmaps are
+  sent <em>at runtime</em> from the host via the <strong>Load Programmed Symbols</strong> (LPS)
+  structured field (SFID <code>0x0D</code>, GA23-0059 §6.14).  To support it the emulator must
+  advertise the capability, receive and store the bitmaps, and render them in place of
+  the normal font for tagged cells.
+</p>
+
+<h3>What is <em>not</em> changing</h3>
+<ul>
+  <li><code>EBCDIC.java</code> — the static tables are untouched</li>
+  <li>The existing APL path in <code>TN3270Session</code> and <code>TerminalPanel</code></li>
+  <li>Telnet/TN3270E negotiation — no new Telnet options required</li>
+  <li>AI, file transfer, key mappings — completely unaffected</li>
+</ul>
+
+<h3>Phase 1 — Glyph Registry <span class="effort-badge med">Medium · ~3 hrs</span></h3>
+<div class="phase-block">
+  <h4>New class: <code>com.tn3270.model.SymbolSetRegistry</code></h4>
+  <p>Owns a <code>Map&lt;Byte, BufferedImage[]&gt;</code> — key is set ID, value is a 256-element array where each slot is either a <code>BufferedImage</code> (<em>sdw</em> × <em>sdh</em> pixels) or <code>null</code> (code point not loaded).</p>
+  <pre>// Core API (all package-private or package-visible)
+void load(byte setId, int codePoint, int sdw, int sdh, byte[] rows);
+BufferedImage glyph(byte setId, int codePoint);   // null if not loaded
+boolean hasSet(byte setId);
+void clearSet(byte setId);
+void clearAll();</pre>
+  <p>
+    The <code>load()</code> method converts the LPS bit-row data (each row is a packed bit string,
+    <em>sdw</em> bits wide, padded to a full byte) into a <code>BufferedImage(sdw, sdh, TYPE_INT_ARGB)</code>
+    using the foreground color at load time (or just white/black — the renderer will colorize via
+    <code>Graphics2D</code> at paint time).
+  </p>
+  <p>Add a single <code>SymbolSetRegistry symbolSets = new SymbolSetRegistry()</code> field to
+  <code>ScreenModel</code>.  Expose via <code>getSymbolSetRegistry()</code>.</p>
+</div>
+
+<h3>Phase 2 — Query Reply update <span class="effort-badge low">Low · ~1 hr</span></h3>
+<div class="phase-block">
+  <h4>Change: <code>TN3270Session.sendQueryResponse()</code></h4>
+  <p>The Character Sets structured field (QCODE <code>0x84</code>) at line 3122 currently advertises
+  only the default set with <code>FLAGS = 0x00</code>.  To advertise LSS capability:</p>
+  <ul>
+    <li>Set <strong>FLAGS bit 0x01</strong> ("Loadable Character Sets supported")</li>
+    <li>Provide meaningful <strong>SDW / SSW / SLW</strong> values matching the terminal font cell size (e.g. <code>0x09, 0x0E, 0x00</code> for a 9×14 cell) — these are what the host uses to calculate bitmap sizes</li>
+    <li>Add a second 8-byte descriptor for the APL set (<code>SET-ID=0xF1, FLAGS=0x10</code> "loadable") to properly announce it.  Currently the APL set is not in the descriptor list at all, which is a minor spec deviation even today.</li>
+  </ul>
+  <p>The length field of the whole structured field must be updated to match the new descriptor count.</p>
+  <div class="note">
+    The SDW/SSW/SLW values should ideally reflect the actual font cell at connection time.
+    A practical starting point is to hard-code reasonable values (e.g., 9×14 pels) and revisit
+    if real hosts send differently-sized bitmaps.
+  </div>
+</div>
+
+<h3>Phase 3 — LPS structured field parser <span class="effort-badge med">Medium · ~5 hrs</span></h3>
+<div class="phase-block">
+  <h4>Change: <code>TN3270Session.processWSF()</code></h4>
+  <p>Add a branch for <code>sfid == 0x0D</code> (Load Programmed Symbols) that calls a new
+  <code>handleLoadProgrammedSymbols(byte[] data, int offset, int length)</code> method.</p>
+  <p>GA23-0059 §6.14 LPS structured field layout (after the 3-byte length+SFID header):</p>
+  <pre>Offset  Len  Field
+  0      1    FLAGS  (bit 0x80 = erase existing; bit 0x40 = partial load)
+  1      1    SET-ID (the set being loaded, e.g. 0xC0)
+  2      2    Reserved
+  4      1    SDW    (symbol width in pels)
+  5      1    SDH    (symbol height in pels)
+  6      1    LCID   (load character ID start — first code point in this record)
+  ...  variable  Repeating bitmap records, one per code point</pre>
+  <p>Each bitmap record is: 1-byte code point + (SDW bits rounded up to byte boundary × SDH) bytes of row data.</p>
+  <p>The parser loop:</p>
+  <pre>int rowBytes = (sdw + 7) / 8;
+int glyphSize = rowBytes * sdh;
+int pos = headerEnd;
+while (pos + 1 + glyphSize &lt;= offset + length) {
+    int codePoint = data[pos++] &amp; 0xFF;
+    byte[] bitmap = Arrays.copyOfRange(data, pos, pos + glyphSize);
+    registry.load((byte) setId, codePoint, sdw, sdh, bitmap);
+    pos += glyphSize;
+}</pre>
+  <p>If <code>FLAGS bit 0x80</code> is set, call <code>registry.clearSet(setId)</code> first (erase before reload).</p>
+  <div class="note">
+    The LPS field often arrives in multiple WSF records (Data Chaining, SFID <code>0xD0</code>).
+    The existing <code>handleDataChain()</code> handler reassembles chained records before calling
+    <code>processWSF()</code> again — verify that path feeds the reassembled buffer correctly.
+  </div>
+</div>
+
+<h3>Phase 4 — Renderer <span class="effort-badge high">Medium-High · ~5 hrs</span></h3>
+<div class="phase-block">
+  <h4>Change: <code>TerminalPanel.paintComponent()</code></h4>
+  <p>After the existing APL check at line 764, add:</p>
+  <pre>boolean isLoaded = false;
+BufferedImage glyph = null;
+if (cs != 0 &amp;&amp; cs != CHARSET_APL) {
+    glyph = screenModel.getSymbolSetRegistry().glyph(cs, rawEbcdicCode);
+    isLoaded = (glyph != null);
+}</pre>
+  <p>Then in the draw section, replace the <code>g2d.drawString()</code> call with a branch:</p>
+  <pre>if (isLoaded) {
+    // Colorize the monochrome bitmap at paint time using the current fg color.
+    // A simple approach: draw glyph as a mask via AlphaComposite + filled rect.
+    g2d.setColor(fg);
+    g2d.fillRect(x, y, charWidth, charHeight);           // fill with fg
+    g2d.setComposite(AlphaComposite.DstIn);              // keep only where glyph is opaque
+    g2d.drawImage(glyph, x, y, charWidth, charHeight, null);
+    g2d.setComposite(AlphaComposite.SrcOver);            // restore composite
+} else {
+    g2d.drawString(String.valueOf(c), x, y + charAscent);
+}</pre>
+  <p>This requires that the bitmap stored by <code>SymbolSetRegistry</code> uses the alpha channel as a mask: <code>0x00</code> = background (transparent), <code>0xFF</code> = foreground (opaque).  The <code>load()</code> method converts the bit rows accordingly.</p>
+  <p><strong>Scaling:</strong> <code>g2d.drawImage(glyph, x, y, charWidth, charHeight, null)</code> handles stretching automatically — if the glyph bitmap is 9×14 and the cell is 12×18, AWT scales it.  This is acceptable for symbol glyphs.</p>
+  <p><strong>The <code>rawEbcdicCode</code> requirement:</strong> Currently <code>buffer[pos]</code> stores the Unicode character after EBCDIC translation.  For loadable sets the renderer needs the original EBCDIC code point to look up the glyph.  The simplest fix is to add a parallel <code>byte[] rawCodes</code> array to <code>ScreenModel</code> that stores the pre-translation byte alongside the translated char.  This is a small addition (~6 lines in <code>ScreenModel</code>) and must be populated in the data stream parser where <code>screenModel.setChar()</code> is called.</p>
+</div>
+
+<h3>Phase 5 — Read Buffer / Inbound reporting <span class="effort-badge low">Low · ~1 hr</span></h3>
+<div class="phase-block">
+  <h4>Change: <code>TN3270Session.buildReadBuffer()</code> (around line 2111)</h4>
+  <p>The existing code already emits <code>ATTR_CHAR_SET</code> in the outbound AID for APL cells.
+  Loadable set IDs are just more values of the same attribute byte — no structural change needed.
+  Verify the existing SA/SFE emission logic handles set IDs other than <code>0xF1</code>.</p>
+</div>
+
+<h3>LSS — Summary</h3>
+<table>
+  <tr>
+    <th>File</th><th>Change</th><th>Effort</th>
+  </tr>
+  <tr>
+    <td><code>model/SymbolSetRegistry.java</code></td>
+    <td>New file — glyph store + bitmap decoder</td>
+    <td><span class="effort-badge med">~3 hrs</span></td>
+  </tr>
+  <tr>
+    <td><code>model/ScreenModel.java</code></td>
+    <td>Add <code>symbolSets</code> field, <code>rawCodes[]</code> array, getters</td>
+    <td><span class="effort-badge low">~0.5 hr</span></td>
+  </tr>
+  <tr>
+    <td><code>TN3270Session.java</code></td>
+    <td>Update QCODE <code>0x84</code>; add LPS SFID <code>0x0D</code> handler</td>
+    <td><span class="effort-badge med">~3 hrs</span></td>
+  </tr>
+  <tr>
+    <td><code>ui/TerminalPanel.java</code></td>
+    <td>Bitmap-blit render path; fallback for unloaded code points</td>
+    <td><span class="effort-badge med">~4 hrs</span></td>
+  </tr>
+  <tr>
+    <td>Testing</td>
+    <td>Need a host application that actually sends LPS; synthetic test via stream replay</td>
+    <td><span class="effort-badge med">~3 hrs</span></td>
+  </tr>
+  <tr>
+    <td colspan="2"><strong>Total</strong></td>
+    <td><strong>~13–15 hrs</strong></td>
+  </tr>
+</table>
+
+
+
+<hr class="sep" />
+<h2>Part 2 — GOCA (Graphics Object Content Architecture)</h2>
+
+
+<h3>Background &amp; Scope</h3>
+<p>
+  GOCA is IBM's vector-graphics architecture (also the graphics layer of IPDS and MO:DCA).  In 3270 context
+  it surfaces as the <strong>IOCA/GOCA Structured Field</strong> — the host sends graphics drawing orders
+  (lines, arcs, filled polygons, text, images) as a data object inside a <em>Presentation Space</em>
+  structured field.  The emulator must render those orders into a graphics overlay on the terminal screen.
+</p>
+<p>
+  GOCA is <strong>significantly larger in scope than LSS</strong>.  A realistic 3270 implementation
+  can target the most commonly used subset:
+</p>
+<ul>
+  <li>GOCA Drawing Orders: Line (absolute/relative), Box, Arc, Fillet, Full Arc (circle/ellipse), Filled versions</li>
+  <li>GOCA Text (Character String, Relative Move, Set Character Set/Color/Angle)</li>
+  <li>GOCA Image (raster tile, used for logos / sprites)</li>
+  <li>GOCA Attributes: Set Mix, Set Line Width, Set Line Type, Set Foreground Color, Set Background Color</li>
+</ul>
+<p>
+  <strong>What is not in scope for a first version:</strong> GOCA Segment Store/Recall, Chained
+  Segments, Bezier curves, pattern fills, MO:DCA container wrapper.
+</p>
+
+<h3>Protocol entry point — where GOCA data arrives</h3>
+<p>
+  GOCA graphics arrive as a Write Structured Field payload with SFID <code>0x0C</code>
+  (Presentation Space Local Copy — but more commonly via a <em>Write to Structured Field</em>
+  to a Graphics Presentation Space).  In the TN3270 / 3270DS context the host uses
+  <strong>WSF SFID <code>0x4B</code></strong> (Begin Segment) or sends GOCA orders embedded
+  inside a <em>Draw Presentation Surface</em> structured field.
+</p>
+<div class="note">
+  The exact structured field IDs depend on whether the host uses plain 3270 graphics
+  (older GDDM applications) or IPDS-over-TN3270 (newer AFP/IPDS printing paths).
+  For 3270 terminal emulation the most relevant entry is SFID <code>0x0C</code> (Graphics)
+  or the host announcing GOCA support via BIND-IMAGE parameters.  Real-world capture
+  from a target host is essential before committing to a specific decoder.
+</div>
+
+<h3>Phase 1 — Investigation &amp; Protocol Capture <span class="effort-badge med">~1–2 days</span></h3>
+<div class="phase-block orange">
+  <h4>Prerequisite: Capture a real GOCA data stream</h4>
+  <p>Before writing any code, you need actual data.  Steps:</p>
+  <ol>
+    <li>Identify a host application that sends GOCA (e.g., GDDM-based ISPF Graph panel, or an AFP print application via OSA ICC).</li>
+    <li>Enable the emulator's existing <strong>stream recorder</strong> (<code>StreamRecorder</code>) and dump the inbound WSF payload to file (<code>dumpStreams()</code>).</li>
+    <li>Identify which SFID carries the GOCA orders and what the outer framing looks like.</li>
+  </ol>
+  <p>This phase determines whether GOCA data arrives as a first-class structured field or
+  wrapped inside a BIND-IMAGE or Data Chain.  The answer changes the implementation
+  significantly.</p>
+</div>
+
+<h3>Phase 2 — GOCA Order Decoder <span class="effort-badge high">~2–3 days</span></h3>
+<div class="phase-block orange">
+  <h4>New class: <code>com.tn3270.goca.GocaDecoder</code></h4>
+  <p>Parses a byte array of GOCA orders and produces a <code>List&lt;GocaCommand&gt;</code> —
+  a simple sealed hierarchy:</p>
+  <pre>abstract class GocaCommand {}
+
+class SetCurrentPosition extends GocaCommand { int x, y; }
+class DrawLine          extends GocaCommand { int[] points; boolean absolute; }
+class DrawBox           extends GocaCommand { int x, y, w, h; boolean filled; }
+class DrawArc           extends GocaCommand { int cx, cy, r; int startAngle, arcAngle; }
+class SetColor          extends GocaCommand { int colorIndex; }
+class SetLineWidth      extends GocaCommand { int width; }
+class DrawCharString    extends GocaCommand { String text; int x, y; }
+class DrawImage         extends GocaCommand { int x, y, w, h; BufferedImage img; }</pre>
+  <p>GOCA order byte values (from IBM GOCA reference, SC31-6983):</p>
+  <table>
+    <tr><th>Order byte</th><th>Name</th><th>Notes</th></tr>
+    <tr><td><code>0x21</code></td><td>Set Current Position (absolute)</td><td>4 bytes: x(2) + y(2)</td></tr>
+    <tr><td><code>0xC5</code></td><td>Line at Given Position (relative)</td><td>variable: n×(dx,dy) pairs</td></tr>
+    <tr><td><code>0xC1</code></td><td>Box at Current Position</td><td>8 bytes</td></tr>
+    <tr><td><code>0xE3</code></td><td>Full Arc (circle)</td><td>6 bytes: cx, cy, r</td></tr>
+    <tr><td><code>0x28</code></td><td>Set Foreground Color</td><td>1 byte: color index</td></tr>
+    <tr><td><code>0x19</code></td><td>Set Line Width</td><td>1 byte</td></tr>
+    <tr><td><code>0x83</code></td><td>Character String</td><td>length-prefixed EBCDIC</td></tr>
+    <tr><td><code>0xFF</code></td><td>End Segment</td><td>no operands</td></tr>
+  </table>
+  <p>The decoder is a straightforward byte-dispatch loop — tedious to get right but structurally simple.</p>
+</div>
+
+<h3>Phase 3 — Graphics Surface Model <span class="effort-badge med">~1 day</span></h3>
+<div class="phase-block orange">
+  <h4>New class: <code>com.tn3270.goca.GocaSurface</code></h4>
+  <p>Owns a <code>BufferedImage</code> sized to the logical screen in pixels
+  (<em>cols × charWidth</em> by <em>rows × charHeight</em>), plus a
+  <code>Graphics2D</code> context into it.  Exposes:</p>
+  <pre>void clear();
+void execute(List&lt;GocaCommand&gt; commands);   // plays drawing orders onto the BufferedImage
+BufferedImage getImage();                     // returned to TerminalPanel for overlay</pre>
+  <p>The <code>execute()</code> method maps GOCA coordinate units to pixel coordinates.
+  GOCA uses a device-dependent coordinate system; for 3270 terminals the pel unit
+  is typically 1/240 inch, so a coordinate mapping function is needed that knows
+  the assumed DPI (or the SDW/SDH values from the Character Sets query reply).</p>
+  <p>Add <code>GocaSurface gocaSurface</code> to <code>ScreenModel</code>;
+  initialize lazily on first GOCA WSF receipt.</p>
+</div>
+
+<h3>Phase 4 — WSF integration <span class="effort-badge med">~0.5 day</span></h3>
+<div class="phase-block orange">
+  <h4>Change: <code>TN3270Session.processWSF()</code></h4>
+  <p>Add a branch for the GOCA SFID (determined in Phase 1).  The handler:</p>
+  <ol>
+    <li>Extracts the GOCA order bytes from the structured field payload.</li>
+    <li>Calls <code>GocaDecoder.decode(payload)</code> to get a command list.</li>
+    <li>Calls <code>screenModel.getGocaSurface().execute(commands)</code>.</li>
+    <li>Calls <code>SwingUtilities.invokeLater(() -&gt; terminalPanel.repaint())</code>.</li>
+  </ol>
+  <p>Also add GOCA capability to <code>sendQueryResponse()</code>: the Graphics QCODE
+  is <code>0x9C</code>.  Add it to the Summary list (QCODE <code>0x80</code>) and add
+  the Graphics Query Reply structured field.</p>
+</div>
+
+<h3>Phase 5 — Overlay renderer <span class="effort-badge med">~1 day</span></h3>
+<div class="phase-block orange">
+  <h4>Change: <code>TerminalPanel.paintComponent()</code></h4>
+  <p>After the character grid loop, add an overlay pass:</p>
+  <pre>GocaSurface gs = screenModel.getGocaSurface();
+if (gs != null) {
+    BufferedImage overlay = gs.getImage();
+    // Apply the same scale transform already set up for the character grid
+    g2d.setComposite(AlphaComposite.SrcOver);
+    g2d.drawImage(overlay, marginLeft, marginTop,
+                  cols * charWidth, rows * charHeight, null);
+}</pre>
+  <p>Because the GOCA image is composited over the character grid with <code>SrcOver</code>,
+  transparent pixels in the GOCA surface show the terminal text underneath — matching
+  how real 3270 graphics terminals work (the presentation space is a graphics overlay,
+  not a replacement for text).</p>
+  <p>The <code>GocaSurface</code> must therefore initialize its <code>BufferedImage</code>
+  with <code>TYPE_INT_ARGB</code> and clear it to fully transparent
+  (<code>ALPHA = 0</code>), not to black.</p>
+</div>
+
+<h3>Phase 6 — Clear/Erase handling <span class="effort-badge low">~2 hrs</span></h3>
+<div class="phase-block orange">
+  <p>GOCA defines an Erase Segment and End-of-Segment order.  Additionally, 3270 Erase Write
+  should clear the GOCA surface.  Add a call to
+  <code>screenModel.getGocaSurface().clear()</code> wherever <code>screenModel.clearScreen()</code>
+  is called in <code>TN3270Session</code> (around line 1244).</p>
+</div>
+
+<h3>GOCA — Summary</h3>
+<table>
+  <tr>
+    <th>File / Component</th><th>Change</th><th>Effort</th>
+  </tr>
+  <tr>
+    <td>Investigation + capture</td>
+    <td>Identify SFID, capture a real stream, map order bytes</td>
+    <td><span class="effort-badge med">1–2 days</span></td>
+  </tr>
+  <tr>
+    <td><code>goca/GocaDecoder.java</code></td>
+    <td>New — byte-dispatch parser → command list</td>
+    <td><span class="effort-badge high">2–3 days</span></td>
+  </tr>
+  <tr>
+    <td><code>goca/GocaSurface.java</code></td>
+    <td>New — BufferedImage canvas + order executor</td>
+    <td><span class="effort-badge med">1 day</span></td>
+  </tr>
+  <tr>
+    <td><code>goca/GocaCommand.java</code> (hierarchy)</td>
+    <td>New — simple data classes, no logic</td>
+    <td><span class="effort-badge low">2 hrs</span></td>
+  </tr>
+  <tr>
+    <td><code>model/ScreenModel.java</code></td>
+    <td>Add <code>GocaSurface</code> field + getter; hook into <code>clearScreen()</code></td>
+    <td><span class="effort-badge low">0.5 hr</span></td>
+  </tr>
+  <tr>
+    <td><code>TN3270Session.java</code></td>
+    <td>GOCA SFID handler in <code>processWSF()</code>; QCODE <code>0x9C</code> in query reply</td>
+    <td><span class="effort-badge med">0.5 day</span></td>
+  </tr>
+  <tr>
+    <td><code>ui/TerminalPanel.java</code></td>
+    <td>GOCA overlay composited over character grid</td>
+    <td><span class="effort-badge med">0.5 day</span></td>
+  </tr>
+  <tr>
+    <td>Testing + coordinate mapping</td>
+    <td>Render against captured stream; tune pel→pixel mapping</td>
+    <td><span class="effort-badge high">1–2 days</span></td>
+  </tr>
+  <tr>
+    <td colspan="2"><strong>Total</strong></td>
+    <td><strong>~7–10 days</strong></td>
+  </tr>
+</table>
+
+<div class="note">
+  <strong>Comparison:</strong> LSS is ~13–15 focused hours.  GOCA is ~7–10 working days even for a
+  useful subset.  The largest unknowns in GOCA are the investigation phase (what SFID your target host
+  actually uses) and the coordinate-system mapping, which requires a real data stream to calibrate.
+  LSS has no such unknown — the LPS structured field format is fully specified in GA23-0059 and can
+  be developed entirely from the spec + synthetic test data.
+</div>
+
+
+<hr class="sep" />
+<h2>Suggested Order of Work</h2>
+
+<ol>
+  <li><strong>LSS Phase 1–3</strong> (registry + query reply + parser) — self-contained, fully spec-driven, no host dependency.</li>
+  <li><strong>LSS Phase 4</strong> (renderer) — requires adding <code>rawCodes[]</code> to <code>ScreenModel</code>; this is also useful for GOCA later.</li>
+  <li><strong>LSS Phase 5</strong> (inbound read buffer) — verify existing SA/SFE emission handles new set IDs.</li>
+  <li><strong>GOCA Phase 1</strong> (investigation) — capture a real stream from a GDDM host while LSS work is settling.</li>
+  <li><strong>GOCA Phases 2–6</strong> — build iteratively; start with Line + Box + SetColor as the first working subset.</li>
+</ol>
+
+<div class="footer">Made with IBM Bob</div>
+</div>
+</body>
+</html>
