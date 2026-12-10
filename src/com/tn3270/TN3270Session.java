@@ -4760,7 +4760,9 @@ private void sendReadBuffer() {
 		if (mapping != null && mapping.aid == null)
 			c = mapping.character;
 		c = inputCharMap.getOrDefault(c, c);
-		if (c < 32 || c > 126)
+		// Block C0 control characters. Do NOT block c > 126 — translated characters
+		// such as ¬ (U+00AC), ¢ (U+00A2), etc. are valid EBCDIC-mapped input.
+		if (c < 32)
 			return;
 		int cPos = screenModel.getCursorPos();
 		if (!screenModel.isProtected(cPos)) {
