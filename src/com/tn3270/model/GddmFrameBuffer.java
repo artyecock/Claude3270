@@ -140,21 +140,26 @@ public class GddmFrameBuffer {
     }
 
     /**
-     * Renders GDDM raster tiles into a {@code cols*charW × rows*charH} image.
+     * Renders GDDM raster tiles at native glyph resolution:
+     * {@code cols*GLYPH_W × rows*GLYPH_H} pixels, 1:1 with the glyph bitmap data.
+     * <p>
+     * The caller is responsible for scaling this image to the actual screen cell dimensions
+     * (cols*charW × rows*charH) using {@code drawImage} with bilinear interpolation.
+     * Rendering at native resolution avoids row-mapping artefacts (dashes, blurring)
+     * caused by stretching GLYPH_H rows into charH screen rows before painting.
      * <p>
      * The 3 dither bands encode independent RGB colour planes:
      * rowBand 0x01 → Blue, 0x02 → Red, 0x04 → Green.
      * Each band's bits are painted additively — a pixel lit in 0x01+0x02 produces Magenta, etc.
      */
     public BufferedImage render(int screenRows, int screenCols,
-                                byte[] charsets, byte[] rawCodes, byte[] extColors,
-                                int charW, int charH) {
-        int imgW = screenCols * charW;
-        int imgH = screenRows * charH;
+                                byte[] charsets, byte[] rawCodes, byte[] extColors) {
+        int imgW = screenCols * GLYPH_W;
+        int imgH = screenRows * GLYPH_H;
         BufferedImage img = new BufferedImage(imgW, imgH, BufferedImage.TYPE_INT_ARGB);
         WritableRaster raster = img.getRaster();
 
-        // Render cell by cell with per-band RGB channels.
+        // Render cell by cell at native glyph resolution (1 pixel per glyph pel).
         // IBM GDDM color raster encoding:
         //   band slot 0 (rowBand=0x01) → Blue  channel
         //   band slot 1 (rowBand=0x02) → Red   channel
@@ -172,70 +177,28 @@ public class GddmFrameBuffer {
 
             int sc    = pos % screenCols;
             int sr    = pos / screenCols;
-            int cellX = sc * charW;
-            int cellY = sr * charH;
+            int cellX = sc * GLYPH_W;
+            int cellY = sr * GLYPH_H;
 
-            for (int dy = 0; dy < charH; dy++) {
-                int gr = dy * GLYPH_H / charH;
+            for (int gr = 0; gr < GLYPH_H; gr++) {
                 int b0 = (bands[0] != null) ? (bands[0][gr] & 0xFF) : 0;
                 int b1 = (bands[1] != null) ? (bands[1][gr] & 0xFF) : 0;
                 int b2 = (bands[2] != null) ? (bands[2][gr] & 0xFF) : 0;
                 if ((b0 | b1 | b2) == 0) continue;
-                int py = cellY + dy;
-                for (int dx = 0; dx < charW; dx++) {
-                    int mask = 0x80 >> (dx * GLYPH_W / charW);
+                int py = cellY + gr;
+                for (int gx = 0; gx < GLYPH_W; gx++) {
+                    int mask = 0x80 >> gx;
                     int r  = (b1 & mask) != 0 ? 0xFF : 0;
                     int g  = (b2 & mask) != 0 ? 0xFF : 0;
                     int bl = (b0 & mask) != 0 ? 0xFF : 0;
                     if ((r | g | bl) == 0) continue;
                     // Additive blend with any existing pixel (from another set)
-                    raster.getPixel(cellX + dx, py, tmp);
+                    raster.getPixel(cellX + gx, py, tmp);
                     tmp[0] = Math.min(255, tmp[0] + r);
                     tmp[1] = Math.min(255, tmp[1] + g);
                     tmp[2] = Math.min(255, tmp[2] + bl);
                     tmp[3] = 255;
-                    raster.setPixel(cellX + dx, py, tmp);
-                }
-            }
-        }
-
-        // Gap fill: scan each pixel column for runs of transparent pixels (alpha=0)
-        // that are bounded above AND below by opaque pixels, within the same cell row band.
-        // Restricting fills to within charH-pixel bands prevents smearing across cell boundaries,
-        // which would otherwise blend the bottom of one glyph row into the top of the next.
-        int[] top = new int[4], bot = new int[4], pix = new int[4];
-        for (int px = 0; px < imgW; px++) {
-            for (int cellRow = 0; cellRow < screenRows; cellRow++) {
-                int bandStart = cellRow * charH;
-                int bandEnd   = bandStart + charH;   // exclusive — one past last pixel of band
-                int py = bandStart + 1;
-                while (py < bandEnd - 1) {
-                    raster.getPixel(px, py, pix);
-                    if (pix[3] != 0) { py++; continue; }           // lit pixel — skip
-                    // Found start of a transparent run; find its end (within this band)
-                    int runStart = py;
-                    while (py < bandEnd - 1 && pix[3] == 0) {
-                        py++;
-                        raster.getPixel(px, py, pix);
-                    }
-                    int runEnd = py - 1;                            // last transparent row
-                    // Check bounds: need a lit pixel above runStart and at py (runEnd+1)
-                    raster.getPixel(px, runStart - 1, top);
-                    if (top[3] == 0 || pix[3] == 0) continue;     // not bounded — leave dark
-                    // bot is pix (the first lit pixel after the run)
-                    System.arraycopy(pix, 0, bot, 0, 4);
-                    int runLen = runEnd - runStart + 1;
-                    // Linear interpolation across the run
-                    for (int i = 0; i < runLen; i++) {
-                        float t = (float)(i + 1) / (runLen + 1);   // 0..1 exclusive
-                        int[] out = {
-                            Math.round(top[0] * (1-t) + bot[0] * t),
-                            Math.round(top[1] * (1-t) + bot[1] * t),
-                            Math.round(top[2] * (1-t) + bot[2] * t),
-                            255
-                        };
-                        raster.setPixel(px, runStart + i, out);
-                    }
+                    raster.setPixel(cellX + gx, py, tmp);
                 }
             }
         }

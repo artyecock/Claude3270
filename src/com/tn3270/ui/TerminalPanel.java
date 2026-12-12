@@ -671,22 +671,24 @@ public class TerminalPanel extends JPanel implements Scrollable {
 				// We draw it 1:1 in logical coordinates; the g2d auto-fit scale handles final stretch.
 				if (gddmFrameBuffer != null && gddmFrameBuffer.hasContent()) {
 							byte[] rawCodes = screenModel.getRawCodes();
+							// render() produces a cols*GLYPH_W × rows*GLYPH_H image at native glyph resolution.
+							// We scale it to cols*charWidth × rows*charHeight when drawing.
 							java.awt.image.BufferedImage gddmImg =
-									gddmFrameBuffer.render(rows, cols, charsets, rawCodes, extColors,
-											charWidth, charHeight);
+									gddmFrameBuffer.render(rows, cols, charsets, rawCodes, extColors);
+							int dstW = cols * charWidth;
+							int dstH = rows * charHeight;
 							// Debug: show cell/glyph metrics in window title bar
 							java.awt.Window win = javax.swing.SwingUtilities.getWindowAncestor(this);
 							if (win instanceof java.awt.Frame)
 								((java.awt.Frame) win).setTitle(
 										"cell " + charWidth + "\u00d7" + charHeight
 										+ "  glyph " + GddmFrameBuffer.GLYPH_W + "\u00d7" + GddmFrameBuffer.GLYPH_H);
-							// Use bilinear rendering hint so the g2d auto-fit scale blends pixels
-							// smoothly rather than applying nearest-neighbour (which is the default
-							// for drawImage when an AffineTransform is active).
+							// Scale the native-resolution image to screen cell dimensions with bilinear filtering.
 							Object prevInterp = g2d.getRenderingHint(RenderingHints.KEY_INTERPOLATION);
 							g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
 									RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-							g2d.drawImage(gddmImg, marginLeft, marginTop, null);
+							g2d.drawImage(gddmImg, marginLeft, marginTop, marginLeft + dstW, marginTop + dstH,
+									0, 0, gddmImg.getWidth(), gddmImg.getHeight(), null);
 							if (prevInterp != null)
 								g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION, prevInterp);
 							else
