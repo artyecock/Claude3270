@@ -86,7 +86,9 @@ import com.tn3270.ai.AIManager;
 import com.tn3270.debug.DataStreamDebugger;
 import com.tn3270.debug.ScrollBackManager;
 import com.tn3270.debug.StreamRecorder;
+import com.tn3270.model.GddmFrameBuffer;
 import com.tn3270.model.ScreenModel;
+import com.tn3270.model.SymbolSetRegistry;
 import com.tn3270.ui.StatusBar;
 import com.tn3270.ui.TerminalPanel;
 import com.tn3270.ui.dialogs.KeyboardSettingsDialog;
@@ -142,7 +144,8 @@ public class TN3270Session extends JPanel implements KeyListener {
 	private static final int STATE_DO = 5;
 	private static final int STATE_DONT = 6;
 
-	private static final byte SFID_SET_REPLY_MODE = (byte) 0x09;
+	private static final byte SFID_SET_REPLY_MODE  = (byte) 0x09;
+	private static final int  SFID_LPS             = 0x0D; // Load Programmed Symbols (GA23-0059 §6.14)
 	
     private boolean scsCtlCodes = false;
     private boolean bindImage = false;
@@ -277,6 +280,8 @@ public class TN3270Session extends JPanel implements KeyListener {
 	}
 
 	private ScreenModel screenModel;
+	private SymbolSetRegistry symbolSetRegistry;
+	private GddmFrameBuffer gddmFrameBuffer;
 	public TerminalPanel terminalPanel;
 	// FIX: Promote scrollPane to class level so we can change viewport color
 	private JScrollPane scrollPane;
@@ -378,7 +383,7 @@ public class TN3270Session extends JPanel implements KeyListener {
 	private DataStreamDebugger dataStreamDebugger;
 	private ScrollBackManager scrollBackManager;
 	// Always-on, bounded recorder of inbound/outbound 3270 streams (independent of debug mode).
-	private final StreamRecorder streamRecorder = new StreamRecorder(64);
+	private final StreamRecorder streamRecorder = new StreamRecorder(256);
 
 	private boolean scrollMode = false;
 
@@ -439,7 +444,11 @@ public class TN3270Session extends JPanel implements KeyListener {
 		this.parentFrame = parent;
 		this.modelName = (modelName != null && !modelName.trim().isEmpty()) ? modelName.trim() : "3278-2";
 		this.screenModel = new ScreenModel(this.modelName, MODELS);
+		this.symbolSetRegistry = new SymbolSetRegistry();
+		this.gddmFrameBuffer = new GddmFrameBuffer();
 		this.terminalPanel = new TerminalPanel(screenModel);
+		this.terminalPanel.setSymbolSetRegistry(symbolSetRegistry);
+		this.terminalPanel.setGddmFrameBuffer(gddmFrameBuffer);
 		this.dataStreamDebugger = new DataStreamDebugger();
 		this.scrollBackManager = new ScrollBackManager(this, dataStreamDebugger);
 
@@ -759,6 +768,10 @@ public class TN3270Session extends JPanel implements KeyListener {
 	 */
 	public ScreenModel getScreenModel() {
 		return screenModel;
+	}
+
+	public SymbolSetRegistry getSymbolSetRegistry() {
+		return symbolSetRegistry;
 	}
 
 	@Override
@@ -1252,8 +1265,16 @@ public class TN3270Session extends JPanel implements KeyListener {
 		// byte cmd = data[off++];
 		int cmd = data[off++] & 0xFF;
 		if (cmd == CMD_ERASE_WRITE_05 || cmd == CMD_ERASE_WRITE_F5 || cmd == CMD_ERASE_WRITE_ALTERNATE_7E
-				|| cmd == CMD_ERASE_WRITE_ALTERNATE_0D)
+				|| cmd == CMD_ERASE_WRITE_ALTERNATE_0D) {
 			screenModel.clearScreen();
+			// GA23-0059: Erase Write implicitly erases all loaded symbol sets (LSS).
+			symbolSetRegistry.clearAll();
+			// GDDM raster tiles (SFID 0x06) are NOT cleared by Erase Write.
+			// The host sends tiles first, then an Outbound3270DS (SFID 0x40) with an
+			// Erase Write to lay down the charset/position data.  Clearing here would
+			// wipe all tiles before they can be rendered.  SFID 0x03 (Erase/Reset) is
+			// the correct signal to clear the GDDM frame buffer.
+		}
 		if (cmd == CMD_WRITE_01 || cmd == CMD_WRITE_F1 || cmd == CMD_ERASE_WRITE_05 || cmd == CMD_ERASE_WRITE_F5
 				|| cmd == CMD_ERASE_WRITE_ALTERNATE_0D || cmd == CMD_ERASE_WRITE_ALTERNATE_7E) {
 			if (cmd == CMD_ERASE_WRITE_ALTERNATE_0D || cmd == CMD_ERASE_WRITE_ALTERNATE_7E) {
@@ -1679,6 +1700,7 @@ public class TN3270Session extends JPanel implements KeyListener {
 
 	            char repeatChar;
 	            byte repeatCharset = activeCharset;
+	            byte repeatRawCode;
 
 	            // A GE sequence specifies a graphic character.
 	            if ((data[i] & 0xFF) == ORDER_GE) {
@@ -1690,16 +1712,17 @@ public class TN3270Session extends JPanel implements KeyListener {
 	                int value = data[i + 1] & 0xFF;
 
 	                if (!isValidGECode(value)) {
-					throw new DataStreamException(755, "Bad RA GE char", ORDER_GE, i, value);
-				}
+	   throw new DataStreamException(755, "Bad RA GE char", ORDER_GE, i, value);
+	  }
 
-				if (value == 0x4F) {
+	  if (value == 0x4F) {
 	                    repeatChar = '|';
 	                } else {
 	                    repeatChar = EBCDIC_TO_APL[value];
 	                }
 
 	                repeatCharset = CHARSET_APL;
+	                repeatRawCode = (byte) value;
 	                i += 2;
 	            }
 
@@ -1709,11 +1732,11 @@ public class TN3270Session extends JPanel implements KeyListener {
 	                int value = data[i++] & 0xFF;
 
 	                if (isFormatControlCode(value)) {
-					repeatChar = decodeBufferCharacter(value, false);
-					repeatCharset = 0;
+	   repeatChar = decodeBufferCharacter(value, false);
+	   repeatCharset = 0;
 
-				} else if (value == 0x4F) {
-					repeatChar = '|';
+	  } else if (value == 0x4F) {
+	   repeatChar = '|';
 
 	                } else if ((activeCharset & 0xFF)
 	                        == (CHARSET_APL & 0xFF)) {
@@ -1723,6 +1746,7 @@ public class TN3270Session extends JPanel implements KeyListener {
 	                } else {
 	                    repeatChar = EBCDIC_TO_ASCII[value];
 	                }
+	                repeatRawCode = (byte) value;
 	            }
 
 	            int repeatCount;
@@ -1736,6 +1760,7 @@ public class TN3270Session extends JPanel implements KeyListener {
 	            for (int n = 0; n < repeatCount; n++) {
 
 	                screenModel.setChar(p, repeatChar);
+	                screenModel.setRawCode(p, repeatRawCode);
 	                screenModel.setAttr(p, (byte) 0);
 	                screenModel.setFieldStart(p, false);
 	                screenModel.setExtendedColor(p, activeColor);
@@ -1937,6 +1962,7 @@ public class TN3270Session extends JPanel implements KeyListener {
 	            }
 
 	            screenModel.setChar(p, c);
+	            screenModel.setRawCode(p, (byte) value);
 	            screenModel.setAttr(p, (byte) 0);
 	            screenModel.setFieldStart(p, false);
 	            screenModel.setExtendedColor(p, activeColor);
@@ -1970,6 +1996,7 @@ public class TN3270Session extends JPanel implements KeyListener {
 	            }
 
 	            screenModel.setChar(p, c);
+	            screenModel.setRawCode(p, (byte) b);
 	            screenModel.setAttr(p, (byte) 0);
 	            screenModel.setFieldStart(p, false);
 	            screenModel.setExtendedColor(p, activeColor);
@@ -2740,18 +2767,135 @@ private void sendReadBuffer() {
 				break;
 
 			int sfid = data[i + 2] & 0xFF;
-			if (sfid == 0x01) {
-				if (i + 4 < data.length)
-					sendQueryResponse();
-			} else if (sfid == SFID_DATA_CHAIN)
-				handleDataChain(data, i, length);
-			else if (sfid == SFID_SET_REPLY_MODE)
-				handleSetReplyModeSF(data, i, length);
-			else if (sfid == SFID_DEST_ORIGIN)
-				handleServiceRequest(data, i, length);
+				if (sfid == 0x01) {
+					if (i + 4 < data.length)
+						sendQueryResponse();
+				} else if (sfid == 0x03)
+					handleGddmEraseReset(data, i, length);
+				else if (sfid == 0x06)
+					handleGddmRasterTile(data, i, length);
+				else if (sfid == SFID_DATA_CHAIN)
+					handleDataChain(data, i, length);
+				else if (sfid == SFID_SET_REPLY_MODE)
+					handleSetReplyModeSF(data, i, length);
+				else if (sfid == SFID_DEST_ORIGIN)
+					handleServiceRequest(data, i, length);
+				else if (sfid == SFID_LPS)
+					handleLoadProgrammedSymbols(data, i, length);
+				else if (sfid == 0x40)
+					handleOutbound3270DS(data, i, length);
 
 			i += length;
 		}
+	}
+
+
+	/**
+	 * Handles a GDDM Erase/Reset structured field (SFID 0x03).
+	 * Clears the GDDM raster framebuffer.
+	 */
+	private void handleGddmEraseReset(byte[] data, int offset, int length) {
+		gddmFrameBuffer.clear();
+	}
+
+	/**
+	 * Handles a GDDM raster tile structured field (SFID 0x06).
+	 *
+	 * <p>Tile payload (bytes after the 2-byte length + 1-byte SFID = offset+3):</p>
+	 * <pre>
+	 * [0]   0xA1 — tile marker (0x21 = init descriptor, ignored)
+	 * [1]   Set ID  (e.g. 0xE4)
+	 * [2]   xOff   — (xOff - 0x40) = 0-based buffer position of first glyph
+	 * [3]   0x04   — subtype
+	 * [4]   0x06   — type
+	 * [5-8] 0x00   — reserved
+	 * [9]   rowBand — render layer (0x01/0x02/0x04), OR'd on same positions
+	 * [10+] glyph records: 14 bytes pixel data + 4 bytes zero padding = 18 bytes/char
+	 * </pre>
+	 *
+	 * <p>Each glyph record delivers a single 8×14-pixel character cell bitmap.
+	 * Bands re-cover the same buffer positions with different colour layer masks;
+	 * all layers are composited with OR for a single-colour render.</p>
+	 */
+	private void handleGddmRasterTile(byte[] data, int offset, int length) {
+		if (length < 3) return;
+		// payload = bytes after length(2) + SFID(1)
+		int payloadStart = offset + 3;
+		int payloadLen   = length - 3;
+		if (payloadStart + payloadLen > data.length) return;
+		// Pass a view of the payload to the framebuffer
+		byte[] payload = java.util.Arrays.copyOfRange(data, payloadStart, payloadStart + payloadLen);
+		gddmFrameBuffer.applyTile(payload, payloadLen);
+	}
+
+
+	/**
+		* Handles a Load Programmed Symbols (LPS) structured field (SFID 0x0D).
+		*
+		* <p>Format after the 3-byte length+SFID header (GA23-0059 §6.14):</p>
+		* <pre>
+		* Offset  Len  Field
+		*   0      1   FLAGS  — bit 0x80: erase set before reload; bit 0x40: partial load
+		*   1      1   SET-ID — symbol set being loaded (e.g. 0xC0)
+		*   2      2   Reserved
+		*   4      1   SDW    — symbol width in pels
+		*   5      1   SDH    — symbol height in pels
+		* then repeating per code point:
+		*   n      1   code point (EBCDIC)
+		*   n+1  sdh*ceil(sdw/8)  packed bit rows
+		* </pre>
+		*/
+	private void handleLoadProgrammedSymbols(byte[] data, int offset, int length) {
+		// Minimum viable field: 3 (length+SFID) + 6 (header) = 9 bytes
+		if (length < 9)
+			return;
+
+		int headerBase = offset + 3;             // skip length(2) + SFID(1)
+		byte flags  = data[headerBase];
+		byte setId  = data[headerBase + 1];
+		int  sdw    = data[headerBase + 4] & 0xFF;
+		int  sdh    = data[headerBase + 5] & 0xFF;
+
+		if (sdw == 0 || sdh == 0)
+			return;
+
+		// Erase existing glyphs for this set if the host requests it
+		if ((flags & 0x80) != 0)
+			symbolSetRegistry.clearSet(setId);
+
+		int rowBytes   = (sdw + 7) / 8;
+		int glyphBytes = rowBytes * sdh;
+		int pos        = offset + 9;              // first code-point record
+		int end        = offset + length;
+
+		while (pos + 1 + glyphBytes <= end) {
+			int codePoint = data[pos] & 0xFF;
+			byte[] glyphRows = new byte[glyphBytes];
+			System.arraycopy(data, pos + 1, glyphRows, 0, glyphBytes);
+			symbolSetRegistry.load(setId, codePoint, sdw, sdh, glyphRows);
+			pos += 1 + glyphBytes;
+		}
+	}
+
+	/**
+	 * Handles an Outbound 3270DS structured field (SFID 0x40).
+	 *
+	 * <p>Format: Length(2) + SFID(1=0x40) + PartitionID(1) + 3270DataStream(variable)
+	 *
+	 * <p>The embedded 3270 data stream is extracted and fed through the normal
+	 * {@link #process3270Data} path.  Used by z/VM GDDM to deliver character-cell
+	 * content (the baboon logo, screen frames, etc.) after sending raster image tiles.
+	 */
+	private void handleOutbound3270DS(byte[] data, int offset, int length) {
+		// 2 bytes length + 1 byte SFID + 1 byte partition ID = 4 bytes header
+		if (length < 5)
+			return;
+		int streamStart  = offset + 4;              // skip length(2) + SFID(1) + partition(1)
+		int streamLength = length - 4;
+		if (streamStart + streamLength > data.length)
+			return;
+		byte[] embedded = java.util.Arrays.copyOfRange(data, streamStart, streamStart + streamLength);
+		process3270Data(embedded);
 	}
 
 	private void handleSetReplyModeSF(byte[] sfBuf, int offset, int len) {
@@ -3121,25 +3265,30 @@ private void sendReadBuffer() {
 	        });
 
 	        // ---------------------------------------------------------------------
-	        // Character Sets (QCODE 0x84)
-	        // Advertise both the default set and the APL set (0xF1).
-	        // Presence of set 0xF1 is what causes the host to send GE / SA CHARSET
-	        // sequences for box-drawing characters instead of bare 0x85.
+	        // Character Sets (QCODE 0x84) — GA23-0059 §6.17
+	        // FLAGS bit 0x01 = Loadable Character Sets supported.
+	        // FLAGS bit 0x02 = Charset Descriptor(s) present.
+	        // SDW=9 / SDH=15: matches the authentic IBM 3279 Color Display Station cell size.
+	        // The 3279 used a 9×15 pel cell box (8×14 active pixels + 1 col / 1 row spacing).
+	        // GDDM sizes its raster glyphs to the advertised SDH, so SDH=15 causes the host
+	        // to send 15-row glyphs.  At a typical charH of 15–17, this is near 1:1 and
+	        // eliminates the horizontal dash artefacts caused by the 14→17 row scale factor.
+	        // PCOMM also uses SDW=9/SDH=15 for the same reason.
+	        // One 8-byte descriptor for the default set:
+	        //   SET-ID 0x00, FLAGS 0x00 (z/VM WSFQRY flags 0x20 as "Unexpected value"),
+	        //   LCID 0x00, CGCSGID zeroes.
+	        // Length = 4 (length+QCODE) + 4 (FLAGS/SDW/SDH/SLW) + 8 (descriptor) = 16 = 0x0010.
 	        // ---------------------------------------------------------------------
-	        // GA23-0059 §6.17: Character Sets reply must include at least one
-	        // Charset Descriptor for the default character set.
-	        // Descriptor format (8 bytes): SET-ID, FLAGS, LCID, 0x00, 0x00, 0x00, 0x00, 0x00
-	        //   SET-ID 0x00 = default (host-code-page) set, FLAGS 0x00, LCID 0x00
-	        // Header: FLAGS(1) + SDW(1) + SSW(1) + SLW(1) = 4 bytes after QCODE.
-	        // Total = 4 (length field) + 4 (header after QCODE) + 8 (one descriptor) = 16 = 0x0010.
-	        // GA23-0059 §6.17: FLAGS=0x00 means no Charset Descriptors follow.
-	        // Length = 4 (length+QCODE) + 4 (FLAGS/SDW/SSW/SLW) = 8 = 0x0008.
-	        // Matches x3270's reply exactly; the trailing 8 zero bytes were non-conforming.
 	        baos.write(new byte[] {
-	            0x00, 0x08,                         // length = 8
+	            0x00, 0x10,                         // length = 16
 	            (byte) 0x81, (byte) 0x84,           // Query Reply + Character Sets
-	            0x00,                               // FLAGS: no loadable sets, no descriptors
-	            0x0A, 0x00, 0x00                    // SDW / SSW / SLW
+	            0x03,                               // FLAGS: 0x01 (loadable supported) | 0x02 (descriptors present)
+	            0x09, 0x0E, 0x00,                   // SDW=9 pels, SDH=14 pels, SLW=0
+	            // Default charset descriptor (8 bytes)
+	            0x00,                               //   SET-ID = 0x00 (default EBCDIC)
+	            0x00,                               //   FLAGS  = 0x00 (0x20 rejected by z/VM WSFQRY)
+	            0x00,                               //   LCID   = 0x00
+	            0x00, 0x00, 0x00, 0x00, 0x00        //   CGCSGID (unspecified)
 	        });
 
 	        // ---------------------------------------------------------------------

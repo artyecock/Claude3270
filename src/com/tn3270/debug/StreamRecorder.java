@@ -34,7 +34,7 @@ public class StreamRecorder {
 
 	private enum Kind { IN, OUT, NOTE }
 
-	private static final int MAX_STORED_BYTES = 16384;
+	private static final int MAX_STORED_BYTES = 32768;
 	private static final int MAX_FIELDS_LISTED = 150;
 	private static final char NUL_GLYPH = '\u00B7';   // middle dot
 	private static final char ATTR_GLYPH = '\u00A4';  // currency sign = field attribute position

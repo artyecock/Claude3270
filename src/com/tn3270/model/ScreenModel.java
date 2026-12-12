@@ -16,11 +16,12 @@ public class ScreenModel {
 	private boolean useAlternateSize = true;
 
 	private char[] buffer;
+	private byte[] rawCodes;  // Pre-translation EBCDIC byte, used by LSS glyph lookup
 	private byte[] attributes;
 	private boolean[] fieldStarts;
 	private byte[] extendedColors;
 	private byte[] highlighting;
-	private byte[] charsets; // NEW: Stores Character Set ID (e.g. 0xF1 for APL)
+	private byte[] charsets; // Stores Character Set ID (e.g. 0xF1 for APL)
 
 	private int cursorPos = 0;
 
@@ -65,6 +66,7 @@ public class ScreenModel {
 
 		int size = Math.max(4000, rows * cols);
 		buffer = new char[size];
+		rawCodes = new byte[size];
 		attributes = new byte[size];
 		fieldStarts = new boolean[size];
 		extendedColors = new byte[size];
@@ -76,6 +78,7 @@ public class ScreenModel {
 
 	public void clearScreen() {
 		Arrays.fill(buffer, '\0');
+		Arrays.fill(rawCodes, (byte) 0);
 		Arrays.fill(attributes, (byte) 0);
 		Arrays.fill(fieldStarts, false);
 		Arrays.fill(extendedColors, (byte) 0);
@@ -103,6 +106,19 @@ public class ScreenModel {
 	public void setChar(int i, char c) {
 		if (i >= 0 && i < buffer.length)
 			buffer[i] = c;
+	}
+
+	/**
+	 * Stores the pre-translation EBCDIC byte alongside the translated character.
+	 * Required by the LSS renderer to look up loaded glyphs by code point.
+	 */
+	public void setRawCode(int i, byte rawEbcdic) {
+		if (i >= 0 && i < rawCodes.length)
+			rawCodes[i] = rawEbcdic;
+	}
+
+	public byte[] getRawCodes() {
+		return rawCodes;
 	}
 
 	public byte getAttr(int i) {

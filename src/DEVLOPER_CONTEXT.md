@@ -42,7 +42,14 @@ We use a hybrid sizing model to prevent "Black Bands" and "Missing Scrollbars."
 
 ### C. Input & Focus
 *   **Tab Key:** `setFocusTraversalKeysEnabled(false)` is set in both `TN3270Session` and `TerminalPanel`. This prevents Swing from consuming the Tab key, allowing it to be sent to the host for field navigation.
-*   **Tile Focus:** Tile headers contain a MouseListener on the button container to ensure clicking "dead space" in the header still focuses the session.
+*   **Tile Focus:** Tile headers contain a MouseListener on the button container to ensure clicking "dead space" in the header still focuses the session. `TN3270Emulator.lastFocusedSession` tracks the last active session so that alt-tabbing away and back restores focus to the correct tile, not `activeSessions.get(0)`.
+
+### D. Keyboard Mapping
+*   **`keyMap`** (`Map<Integer, KeyMapping>`) — maps bare VK_ codes to 3270 functions or characters. Persisted in `~/.tn3270keymap`.
+*   **`altKeyMap`** (`Map<Integer, KeyMapping>`) — same structure for Alt/⌥ combinations. Persisted in the same file (appended after the scroll-back keys). Old save files load cleanly via try/catch.
+*   **`inputCharMap`** (`Map<Character, Character>`) — character-level translation applied in `keyTyped` after keyMap lookup. Guards: `c < 32` blocks control characters; the old `c > 126` guard was **removed** to allow non-ASCII translated characters (¬, ¢, etc.) through.
+*   **Ctrl/Meta** — blocked from reaching the host; only the 5 hardwired emulator shortcuts are handled. Unmapped Ctrl combos now fall through to a catch-all `return` added in Dec 2026.
+*   **Right Shift → Newline (deferred):** Requested feature. Java exposes left vs. right Shift via `e.getKeyLocation()` (`KEY_LOCATION_RIGHT`). Both arrive as `VK_SHIFT`. Implementation requires: (1) removing `VK_SHIFT` from the early-return guard with a location check, (2) updating `KeyCaptureDialog` to allow `VK_SHIFT+LOCATION_RIGHT` as a capturable combination. Risk: shift-state bleed — OS/Java register Shift as *down* before dispatch, so fast typists may see capital letters instead of Newline+lowercase. Deferred until a user requests it.
 
 ## 4. File Map
 *   `./com/tn3270/TN3270Emulator.java` - Main Entry, Window Manager.

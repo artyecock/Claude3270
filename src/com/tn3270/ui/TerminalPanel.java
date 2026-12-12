@@ -2,7 +2,9 @@ package com.tn3270.ui;
 
 import static com.tn3270.constants.ProtocolConstants.CHARSET_APL;
 
+import java.awt.AlphaComposite;
 import java.awt.Color;
+import java.awt.Composite;
 import java.awt.Dimension;
 import java.awt.Font;
 import java.awt.FontMetrics;
@@ -22,11 +24,17 @@ import javax.swing.JViewport;
 import javax.swing.Scrollable;
 import javax.swing.SwingUtilities;
 
+import com.tn3270.model.GddmFrameBuffer;
 import com.tn3270.model.ScreenModel;
+import com.tn3270.model.SymbolSetRegistry;
 
 public class TerminalPanel extends JPanel implements Scrollable {
 
 	private final ScreenModel screenModel;
+	// Set by TN3270Session after construction; used by the LSS render path.
+	private SymbolSetRegistry symbolSetRegistry;
+	// GDDM raster framebuffer — set by TN3270Session, rendered as overlay.
+	private GddmFrameBuffer gddmFrameBuffer;
 	private Font terminalFont;
 	private int charWidth;
 	private int charHeight;
@@ -189,10 +197,9 @@ public class TerminalPanel extends JPanel implements Scrollable {
 			if (f == null)
 				return;
 			FontMetrics fm = getFontMetrics(f);
-			this.charWidth = fm.charWidth('M');
-			this.charHeight = fm.getHeight();
-			this.charAscent = fm.getAscent();
-
+				this.charWidth          = fm.charWidth('M');
+					this.charHeight = fm.getHeight();
+					this.charAscent = fm.getAscent();
 			int cols = screenModel.getCols();
 			int rows = screenModel.getRows();
 
@@ -250,6 +257,16 @@ public class TerminalPanel extends JPanel implements Scrollable {
 		super.setFont(f);
 		this.terminalFont = f;
 		updateSize();
+	}
+
+	/** Wires the Loadable Symbol Set registry into the renderer. */
+	public void setSymbolSetRegistry(SymbolSetRegistry registry) {
+		this.symbolSetRegistry = registry;
+	}
+
+	/** Wires the GDDM raster framebuffer into the renderer. */
+	public void setGddmFrameBuffer(GddmFrameBuffer fb) {
+		this.gddmFrameBuffer = fb;
 	}
 
 	public void setShowCrosshair(boolean b) {
@@ -585,13 +602,50 @@ public class TerminalPanel extends JPanel implements Scrollable {
 
 				// Display vertical bars as tall lines
 				if (c == '|' || c == '\u2502' || c == '¦') {
-					int centerX = x + (charWidth / 2);         
-					//g2d.drawLine(centerX, y, centerX, y + charHeight);
-					int barWidth = Math.max(1, charWidth / 5);   // slight thickness helps
+					int centerX = x + (charWidth / 2);
+					int barWidth = Math.max(1, charWidth / 5);
 					g2d.fillRect(centerX - barWidth/2, y, barWidth, charHeight);
 					continue; // Skip standard string drawing
 				}
-
+	
+				// --- Loadable Symbol Set render path ---
+				// If the cell's charset is a loadable set and a glyph has been stored for
+				// this code point, blit the bitmap rather than drawing a font glyph.
+				// cs != 0 guards against hitting the registry on every default-set cell.
+				if (cs != 0 && cs != CHARSET_APL && symbolSetRegistry != null) {
+					// buffer[pos] holds the Unicode char after EBCDIC translation;
+					// we need the original EBCDIC code point for the glyph lookup.
+					// rawCodes[] is the parallel pre-translation byte array.
+					byte[] rawCodes = screenModel.getRawCodes();
+					int codePoint = (rawCodes != null) ? (rawCodes[pos] & 0xFF) : -1;
+					java.awt.image.BufferedImage glyph =
+							(codePoint >= 0) ? symbolSetRegistry.glyph(cs, codePoint) : null;
+	
+					if (glyph != null) {
+						// Colorise: fill cell with fg, then mask with glyph alpha.
+						Composite saved = g2d.getComposite();
+						g2d.setColor(fg);
+						g2d.fillRect(x, y, charWidth, charHeight);
+						g2d.setComposite(AlphaComposite.DstIn);
+						g2d.drawImage(glyph, x, y, charWidth, charHeight, null);
+						g2d.setComposite(saved);
+						if (overscoreControl)
+							g2d.fillRect(x, y + 1, charWidth, 1);
+						if (underscore && !isHidden)
+							g2d.fillRect(x, y + charHeight - 1, charWidth, 1);
+						continue; // cell fully rendered — skip font path
+					}
+					// glyph == null: code point not loaded — fall through to font path
+				}
+	
+				// --- GDDM raster cell: suppress terminal character rendering ---
+				// Cells with a GDDM charset (non-APL, non-zero cs, gddmFrameBuffer active)
+				// are rendered by the GDDM overlay in step 4b.  Drawing a terminal character
+				// here would bleed through the transparent parts of the overlay.
+				if (cs != 0 && cs != CHARSET_APL && gddmFrameBuffer != null && gddmFrameBuffer.hasContent()) {
+					continue;
+				}
+	
 				// Draw the character. DUP and FM carry an overbar in the
 				// 3270 character presentation.
 				g2d.drawString(String.valueOf(c), x, y + charAscent);
@@ -607,9 +661,40 @@ public class TerminalPanel extends JPanel implements Scrollable {
 					g2d.fillRect(x, y + charHeight - 1, charWidth, 1);
 				}
 			}
-		}
-
-		// 5. DRAW CURSOR & CROSSHAIR
+			}
+	
+			// 4b. DRAW GDDM RASTER OVERLAY (over character cells, under cursor)
+				// render() produces a cols*charWidth × rows*charHeightNoLeading ARGB image.
+				// charHeightNoLeading = ascent+descent (no leading) so GLYPH_H=14 rows map 1:1
+				// at a 14pt Monospaced font where getHeight()=17 but ascent+descent=14.
+				// GDDM cells have opaque pixels; non-GDDM cells are fully transparent (alpha=0).
+				// We draw it 1:1 in logical coordinates; the g2d auto-fit scale handles final stretch.
+				if (gddmFrameBuffer != null && gddmFrameBuffer.hasContent()) {
+							byte[] rawCodes = screenModel.getRawCodes();
+							java.awt.image.BufferedImage gddmImg =
+									gddmFrameBuffer.render(rows, cols, charsets, rawCodes, extColors,
+											charWidth, charHeight);
+							// Debug: show cell/glyph metrics in window title bar
+							java.awt.Window win = javax.swing.SwingUtilities.getWindowAncestor(this);
+							if (win instanceof java.awt.Frame)
+								((java.awt.Frame) win).setTitle(
+										"cell " + charWidth + "\u00d7" + charHeight
+										+ "  glyph " + GddmFrameBuffer.GLYPH_W + "\u00d7" + GddmFrameBuffer.GLYPH_H);
+							// Use bilinear rendering hint so the g2d auto-fit scale blends pixels
+							// smoothly rather than applying nearest-neighbour (which is the default
+							// for drawImage when an AffineTransform is active).
+							Object prevInterp = g2d.getRenderingHint(RenderingHints.KEY_INTERPOLATION);
+							g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
+									RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+							g2d.drawImage(gddmImg, marginLeft, marginTop, null);
+							if (prevInterp != null)
+								g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION, prevInterp);
+							else
+								g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
+										RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
+						}
+	
+			// 5. DRAW CURSOR & CROSSHAIR
 		if (!screenModel.isKeyboardLocked() && hasFocus()) {
 			int cPos = screenModel.getCursorPos();
 			if (cPos >= 0 && cPos < buffer.length) {
