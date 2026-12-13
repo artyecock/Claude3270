@@ -593,13 +593,21 @@ public class TerminalPanel extends JPanel implements Scrollable {
 					bg = tmp;
 				}
 
+				// --- GDDM raster cell: suppress ALL terminal rendering for this cell ---
+				// Must be checked before background fill and drawString; a white SA COLOR on
+				// GDDM cells would otherwise paint a white rectangle that bleeds through the
+				// transparent parts of the GDDM overlay.
+				if (cs != 0 && cs != CHARSET_APL && gddmFrameBuffer != null && gddmFrameBuffer.hasContent()) {
+					continue;
+				}
+	
 				if (!bg.equals(getBackground())) {
 					g2d.setColor(bg);
 					g2d.fillRect(x, y, charWidth, charHeight);
 				}
-
+	
 				g2d.setColor(fg);
-
+	
 				// Display vertical bars as tall lines
 				if (c == '|' || c == '\u2502' || c == '¦') {
 					int centerX = x + (charWidth / 2);
@@ -607,7 +615,7 @@ public class TerminalPanel extends JPanel implements Scrollable {
 					g2d.fillRect(centerX - barWidth/2, y, barWidth, charHeight);
 					continue; // Skip standard string drawing
 				}
-	
+		
 				// --- Loadable Symbol Set render path ---
 				// If the cell's charset is a loadable set and a glyph has been stored for
 				// this code point, blit the bitmap rather than drawing a font glyph.
@@ -620,7 +628,7 @@ public class TerminalPanel extends JPanel implements Scrollable {
 					int codePoint = (rawCodes != null) ? (rawCodes[pos] & 0xFF) : -1;
 					java.awt.image.BufferedImage glyph =
 							(codePoint >= 0) ? symbolSetRegistry.glyph(cs, codePoint) : null;
-	
+		
 					if (glyph != null) {
 						// Colorise: fill cell with fg, then mask with glyph alpha.
 						Composite saved = g2d.getComposite();
@@ -636,14 +644,6 @@ public class TerminalPanel extends JPanel implements Scrollable {
 						continue; // cell fully rendered — skip font path
 					}
 					// glyph == null: code point not loaded — fall through to font path
-				}
-	
-				// --- GDDM raster cell: suppress terminal character rendering ---
-				// Cells with a GDDM charset (non-APL, non-zero cs, gddmFrameBuffer active)
-				// are rendered by the GDDM overlay in step 4b.  Drawing a terminal character
-				// here would bleed through the transparent parts of the overlay.
-				if (cs != 0 && cs != CHARSET_APL && gddmFrameBuffer != null && gddmFrameBuffer.hasContent()) {
-					continue;
 				}
 	
 				// Draw the character. DUP and FM carry an overbar in the
@@ -677,12 +677,6 @@ public class TerminalPanel extends JPanel implements Scrollable {
 									gddmFrameBuffer.render(rows, cols, charsets, rawCodes, extColors);
 							int dstW = cols * charWidth;
 							int dstH = rows * charHeight;
-							// Debug: show cell/glyph metrics in window title bar
-							java.awt.Window win = javax.swing.SwingUtilities.getWindowAncestor(this);
-							if (win instanceof java.awt.Frame)
-								((java.awt.Frame) win).setTitle(
-										"cell " + charWidth + "\u00d7" + charHeight
-										+ "  glyph " + GddmFrameBuffer.GLYPH_W + "\u00d7" + GddmFrameBuffer.GLYPH_H);
 							// Scale the native-resolution image to screen cell dimensions with bilinear filtering.
 							Object prevInterp = g2d.getRenderingHint(RenderingHints.KEY_INTERPOLATION);
 							g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION,

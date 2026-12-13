@@ -140,6 +140,16 @@ public class GddmFrameBuffer {
     }
 
     /**
+     * Returns true if the given charset byte is a GDDM graphic set that this
+     * frame buffer can render.  Only sets 0xE4, 0xE5, and 0xE7 carry raster
+     * tile data; other non-zero values (e.g. 0xE2 used as a boundary marker)
+     * must not be treated as GDDM cells.
+     */
+    public static boolean isGddmCharset(int cs) {
+        return cs == 0xE4 || cs == 0xE5 || cs == 0xE7;
+    }
+
+    /**
      * Renders GDDM raster tiles at native glyph resolution:
      * {@code cols*GLYPH_W × rows*GLYPH_H} pixels, 1:1 with the glyph bitmap data.
      * <p>
@@ -169,7 +179,7 @@ public class GddmFrameBuffer {
         int bufLen = screenRows * screenCols;
         for (int pos = 0; pos < bufLen; pos++) {
             int cs = charsets[pos] & 0xFF;
-            if (cs == 0) continue;
+            if (!isGddmCharset(cs)) continue;
             int code = (rawCodes != null) ? (rawCodes[pos] & 0xFF) : -1;
             if (code < 0) continue;
             byte[][] bands = glyphs.get((cs << 8) | (code & 0xFF));
