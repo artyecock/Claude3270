@@ -18,6 +18,7 @@ import java.awt.event.MouseMotionAdapter;
 import java.awt.BasicStroke;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
+import java.awt.image.BufferedImage;
 
 import javax.swing.JPanel;
 import javax.swing.JViewport;
@@ -35,6 +36,7 @@ public class TerminalPanel extends JPanel implements Scrollable {
 	private SymbolSetRegistry symbolSetRegistry;
 	// GDDM raster framebuffer — set by TN3270Session, rendered as overlay.
 	private GddmFrameBuffer gddmFrameBuffer;
+	private volatile BufferedImage graphicPictureImage;
 	private Font terminalFont;
 	private int charWidth;
 	private int charHeight;
@@ -65,6 +67,73 @@ public class TerminalPanel extends JPanel implements Scrollable {
 	private boolean cursorBlinkEnabled = true;
 
 	private boolean paintingEnabled = true;
+
+	// Optional: keep fields/layout consistent across paintComponent and mouse mapping
+	private static final double CELL_ASPECT = 9.0 / 15.0; // 0.6 (IBM 3279-3 9x15 pel ratio)
+	//private static final double CELL_ASPECT = 9.0 / 12.0; // 0.6 (IBM 3279-2 9x12 pel ratio)
+
+	private record LayoutMetrics(
+		int cellW,
+		int cellH,
+		int ascent,
+		int gridW,
+		int gridH,
+		int marginLeft,
+		int marginTop,
+		double scaleX,
+		double scaleY
+	) {}
+
+private LayoutMetrics computeLayout(int viewportW, int viewportH) {
+	int cols = Math.max(1, screenModel.getCols());
+	int rows = Math.max(1, screenModel.getRows());
+
+	int baseW = (charWidth > 0) ? charWidth : 9;
+	//int baseH = (charHeight > 0) ? charHeight : 15;
+	int baseH = (charHeight > 0) ? charHeight : 12;
+	int gridW = cols * baseW;
+	int gridH = rows * baseH;
+
+	int marginLeft = 0;
+	int marginTop = 0;
+	double scaleX = 1.0;
+	double scaleY = 1.0;
+
+	if (viewportW > 0 && viewportH > 0 && gridW > 0 && gridH > 0) {
+		boolean closeEnoughW = Math.abs(viewportW - gridW) < (baseW * 2);
+		boolean closeEnoughH = Math.abs(viewportH - gridH) < (baseH * 2);
+
+		if (closeEnoughW && closeEnoughH) {
+			// Preserve 9:15 cell proportions while filling the viewport
+			double targetRatio = (double) viewportW / viewportH;
+			double gridRatio = (double) gridW / gridH;
+			if (targetRatio >= gridRatio) {
+				scaleY = (double) viewportH / gridH;
+				scaleX = scaleY;
+				int scaledGridW = (int) Math.round(gridW * scaleX);
+				if (viewportW > scaledGridW) {
+					marginLeft = (viewportW - scaledGridW) / 2;
+				}
+			} else {
+				scaleX = (double) viewportW / gridW;
+				scaleY = scaleX;
+				int scaledGridH = (int) Math.round(gridH * scaleY);
+				if (viewportH > scaledGridH) {
+					marginTop = (viewportH - scaledGridH) / 2;
+				}
+			}
+		} else {
+			if (viewportW > gridW) {
+				marginLeft = (viewportW - gridW) / 2;
+			}
+			if (viewportH > gridH) {
+				marginTop = (viewportH - gridH) / 2;
+			}
+		}
+	}
+
+	return new LayoutMetrics(baseW, baseH, charAscent, gridW, gridH, marginLeft, marginTop, scaleX, scaleY);
+}
 
 	public TerminalPanel(ScreenModel model) {
 		this.screenModel = model;
@@ -166,7 +235,67 @@ public class TerminalPanel extends JPanel implements Scrollable {
 		return getParent() instanceof JViewport && getParent().getHeight() >= getPreferredSize().height;
 	}
 
+	public void setGraphicPictureImage(BufferedImage image) {
+    	this.graphicPictureImage = image;
+    	repaint();
+	}	
+
+	public void clearGraphicPictureImage() {
+    	this.graphicPictureImage = null;
+    	repaint();
+	}
+
 	// --- AUTO-FIT LOGIC ---
+	// "New" version s still broken
+	public void fitToSizeNew(int availableWidth, int availableHeight) {
+	if (availableWidth <= 0 || availableHeight <= 0 || screenModel == null)
+		return;
+
+	int cols = Math.max(1, screenModel.getCols());
+	int rows = Math.max(1, screenModel.getRows());
+
+	// Derive 9:15 cell dimensions that fit inside the available viewport
+	/*
+	int maxCellHByHeight = availableHeight / rows;
+	int maxCellHByWidth = (int) Math.floor((availableWidth / (double) cols) / CELL_ASPECT);
+	int targetCellH = Math.max(6, Math.min(maxCellHByHeight, maxCellHByWidth));
+	int targetCellW = Math.max(1, (int) Math.round(targetCellH * CELL_ASPECT));
+	*/
+	// 9:12
+int maxCellHByHeight = availableHeight / rows;
+int maxCellHByWidth = (int) Math.floor((availableWidth / (double) cols) / CELL_ASPECT);
+int targetCellH = Math.max(6, Math.min(maxCellHByHeight, maxCellHByWidth));
+int targetCellW = Math.max(1, (int) Math.round(targetCellH * CELL_ASPECT));
+
+	// Pick the largest Monospaced font whose ascent/height fits inside the 9x15 cell
+	int bestPt = 6;
+	for (int pt = Math.min(72, targetCellH); pt >= 6; pt--) {
+		Font candidate = new Font("Monospaced", Font.PLAIN, pt);
+		FontMetrics fm = getFontMetrics(candidate);
+		if (fm.getHeight() <= targetCellH && fm.charWidth('M') <= targetCellW) {
+			bestPt = pt;
+			break;
+		}
+	}
+
+	Font chosen = new Font("Monospaced", Font.PLAIN, bestPt);
+	FontMetrics fm = getFontMetrics(chosen);
+
+	isUpdatingSize = true;
+	try {
+		this.terminalFont = chosen;
+		super.setFont(chosen);
+		this.charHeight = targetCellH;
+		this.charWidth = targetCellW;
+		this.charAscent = Math.min(fm.getAscent(), Math.max(1, targetCellH - Math.max(1, fm.getDescent())));
+		setPreferredSize(new Dimension(cols * charWidth, rows * charHeight));
+		revalidate();
+		repaint();
+	} finally {
+		isUpdatingSize = false;
+	}
+}
+
 	public void fitToSize(int availableWidth, int availableHeight) {
 		if (availableWidth <= 0 || availableHeight <= 0)
 			return;
@@ -187,6 +316,41 @@ public class TerminalPanel extends JPanel implements Scrollable {
 		}
 		setFont(new Font("Monospaced", Font.PLAIN, bestSize));
 	}
+
+	// "New" version is still broken
+	public void updateSizeNew() {
+	if (isUpdatingSize || screenModel == null)
+		return;
+	isUpdatingSize = true;
+	try {
+		Font f = (terminalFont != null) ? terminalFont : getFont();
+		if (f == null)
+			return;
+		FontMetrics fm = getFontMetrics(f);
+
+		int baseH = Math.max(1, fm.getHeight());
+		int baseW = Math.max(1, (int) Math.round(baseH * CELL_ASPECT));
+
+		// If the font's advance width is wider than 9:15, step height up to keep proportions
+		int fmW = Math.max(1, fm.charWidth('M'));
+		if (fmW > baseW) {
+			baseW = fmW;
+			baseH = Math.max(baseH, (int) Math.round(baseW / CELL_ASPECT));
+		}
+
+		this.charWidth = baseW;
+		this.charHeight = baseH;
+		this.charAscent = Math.min(fm.getAscent(), Math.max(1, baseH - Math.max(1, fm.getDescent())));
+
+		int cols = screenModel.getCols();
+		int rows = screenModel.getRows();
+		setPreferredSize(new Dimension(cols * charWidth, rows * charHeight));
+		revalidate();
+		repaint();
+	} finally {
+		isUpdatingSize = false;
+	}
+}
 
 	public void updateSize() {
 		if (isUpdatingSize || screenModel == null)
@@ -264,6 +428,10 @@ public class TerminalPanel extends JPanel implements Scrollable {
 		this.symbolSetRegistry = registry;
 	}
 
+	public SymbolSetRegistry getSymbolSetRegistry() {
+    return symbolSetRegistry;
+}
+
 	/** Wires the GDDM raster framebuffer into the renderer. */
 	public void setGddmFrameBuffer(GddmFrameBuffer fb) {
 		this.gddmFrameBuffer = fb;
@@ -279,6 +447,9 @@ public class TerminalPanel extends JPanel implements Scrollable {
 		if (b)
 			repaint(); // Force a refresh when re-enabling
 	}
+
+	public int getCellWidth()  { return charWidth > 0 ? charWidth : 8; }
+	public int getCellHeight() { return charHeight > 0 ? charHeight : 14; }
 
 	public void setHasBlinkingText(boolean hasBlink) {
 		this.hasBlinkingText = hasBlink;
@@ -358,6 +529,7 @@ public class TerminalPanel extends JPanel implements Scrollable {
 		Graphics2D g2d = (Graphics2D) g;
 		g2d.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
 
+		LayoutMetrics layout = computeLayout(getWidth(), getHeight());     // 12/21/26
 		int cols = screenModel.getCols();
 		int rows = screenModel.getRows();
 		int gridWidth = cols * charWidth;
@@ -390,6 +562,15 @@ public class TerminalPanel extends JPanel implements Scrollable {
 		}
 
 		java.awt.geom.AffineTransform oldTransform = g2d.getTransform();
+		// New "layout" stuff is still broken
+		/*
+		if (layout.marginLeft() != 0 || layout.marginTop() != 0) {
+			g2d.translate(layout.marginLeft(), layout.marginTop());
+		}
+		if (layout.scaleX() != 1.0 || layout.scaleY() != 1.0) {
+			g2d.scale(layout.scaleX(), layout.scaleY());
+		}
+		*/
 		if (scaleX != 1.0 || scaleY != 1.0) {
 			g2d.scale(scaleX, scaleY);
 		}
@@ -689,6 +870,20 @@ public class TerminalPanel extends JPanel implements Scrollable {
 								g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
 										RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
 						}
+
+						// Native 3179-G Graphic Picture overlay.
+BufferedImage graphicImage = graphicPictureImage;
+
+if (graphicImage != null) {
+    g2d.drawImage(
+        graphicImage,
+        marginLeft,
+        marginTop,
+        cols * charWidth,
+        rows * charHeight,
+        null
+    );
+}
 	
 			// 5. DRAW CURSOR & CROSSHAIR
 		if (!screenModel.isKeyboardLocked() && hasFocus()) {
@@ -1163,6 +1358,29 @@ public class TerminalPanel extends JPanel implements Scrollable {
 	}
 
 	// --- MOUSE COORDINATE MAPPING ---
+	// "New" version uses LayoutMetrics (still broken)
+	private int screenPositionFromMouseNew(int x, int y) {
+	if (screenModel == null || charWidth <= 0 || charHeight <= 0)
+		return -1;
+	int cols = screenModel.getCols();
+	int rows = screenModel.getRows();
+
+	LayoutMetrics layout = computeLayout(getWidth(), getHeight());
+	double logicalX = (x - layout.marginLeft()) / layout.scaleX();
+	double logicalY = (y - layout.marginTop()) / layout.scaleY();
+
+	if (logicalX < 0 || logicalY < 0)
+		return -1;
+
+	int col = (int) (logicalX / charWidth);
+	int row = (int) (logicalY / charHeight);
+
+	if (col >= 0 && col < cols && row >= 0 && row < rows) {
+		return row * cols + col;
+	}
+	return -1;
+}
+
 	private int screenPositionFromMouse(int x, int y) {
 		if (screenModel == null)
 			return -1;
