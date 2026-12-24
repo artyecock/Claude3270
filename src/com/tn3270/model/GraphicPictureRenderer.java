@@ -6,6 +6,10 @@ import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
+import java.awt.geom.Path2D;
+
+import java.util.Map;
+import java.util.TreeMap;
 
 import com.tn3270.util.EBCDIC;
 
@@ -59,6 +63,12 @@ public final class GraphicPictureRenderer {
 			g.dispose();
 		}
 
+               System.out.printf(
+    "Pixel left=%08X right=%08X outside=%08X%n",
+    image.getRGB(80, 370),
+    image.getRGB(170, 370),
+    image.getRGB(250, 370));
+
 		return image;
 	}
 
@@ -101,6 +111,14 @@ public final class GraphicPictureRenderer {
 
 				state.color = mapExtendedColor(extendedColor);
 				break;
+
+            case 0x28:
+                // Set Pattern Symbol.
+                if (operands.length != 1)
+                    throw invalidOrder(order, "Invalid Set Pattern operands");
+
+                state.patternSymbol = operands[0] & 0xFF;
+                break;
 
 			case 0x18:
 				// Set Line Type.
@@ -193,7 +211,7 @@ public final class GraphicPictureRenderer {
 				if (state.characterDirection > 0x04)
 					throw invalidOrder(order, "Reserved Character Direction value");
 				break;
-
+/*
 			case 0x68:
 				if (state.areaActive) {
 					throw invalidOrder(order, "Nested Begin Area order");
@@ -207,7 +225,84 @@ public final class GraphicPictureRenderer {
 				state.areaActive = true;
 				state.areaBoundary = (areaOperands[0] & 0x02) != 0;
 				break;
+*/
+             case 0x68:
+                if (state.areaActive) {
+                    throw invalidOrder(order, "Nested Begin Area order");
+                }
 
+                byte[] areaOperands = order.getOperands();
+
+                if (areaOperands.length != 1) {
+                    throw invalidOrder(order, "Invalid Begin Area operands");
+                }
+
+                int areaFlags = areaOperands[0] & 0xFF;
+
+                if ((areaFlags & 0xFC) != 0) {
+                    throw invalidOrder(order, "Reserved Begin Area flag bits");
+                }
+
+                state.areaActive = true;
+                state.areaBoundary = (areaFlags & 0x02) != 0;
+                state.areaPath = new Path2D.Double();
+                System.out.println("BEGIN AREA: flags=" +
+        String.format("%02X", areaFlags));
+
+                break;
+
+            case 0x60:
+                if (!state.areaActive) {
+                    throw invalidOrder(order, "End Area without Begin Area");
+                }
+
+                if (state.areaPath == null || state.areaPath.getCurrentPoint() == null) {
+                    throw invalidOrder(order, "End Area without area coordinates");
+                }
+
+                state.areaPath.closePath();
+
+                // Fill the interior when the selected pattern is solid.
+                if (state.patternSymbol == 0x10 && state.color != null) {
+                    g.setColor(state.color);
+                    System.out.println("FILL AREA: pattern=" +
+        String.format("%02X", state.patternSymbol) +
+        " color=" + state.color +
+        " bounds=" + state.areaPath.getBounds2D());
+                    g.fill(state.areaPath);
+                } else if (state.patternSymbol != 0x0F && state.patternSymbol != 0x10) {
+                    throw invalidOrder(order,
+                        String.format("Unsupported area pattern 0x%02X", state.patternSymbol));
+                }
+
+                // Draw the boundary only when requested by Begin Area.
+                if (state.areaBoundary && state.color != null) {
+                    BasicStroke stroke = createLineStroke(state.lineWidth, lineType);
+
+                    if (stroke != null) {
+                        g.setColor(state.color);
+                        g.setStroke(stroke);
+                        g.draw(state.areaPath);
+                    }
+                }
+
+                state.areaActive = false;
+                state.areaBoundary = false;
+                state.areaPath = null;
+
+                break;
+
+            case 0xC1:
+                // Line at Given Position.
+                // Inside an area, collect the polygon coordinates instead
+                // of drawing individual line segments immediately.
+                if (state.areaActive) {
+                    appendAreaCoordinates(order, state);
+                } else {
+                    renderLineAtGivenPosition(g, order, state, lineType);
+                }
+                break;
+/*
 			case 0x60:
 				if (!state.areaActive) {
 					throw invalidOrder(order, "End Area without Begin Area");
@@ -216,13 +311,14 @@ public final class GraphicPictureRenderer {
 				state.areaActive = false;
 				state.areaBoundary = false;
 				break;
-
+*/
+/*
 			case 0xC1:
 				// Line at Given Position:
 				// X0, Y0, followed by one or more X/Y endpoints.
 				renderLineAtGivenPosition(g, order, state, lineType);
 				break;
-
+*/
 			case 0x81:
 				// Line at Current Position:
 				// one or more X/Y endpoints.
@@ -702,6 +798,74 @@ switch (state.characterDirection) {
     state.hasCurrentPosition = true;
 }
 
+private static void appendAreaCoordinates(
+        GraphicPictureParser.Order order,
+        RenderState state) {
+
+    byte[] operands = order.getOperands();
+
+    if (operands.length < 8 || (operands.length % 4) != 0) {
+        throw invalidOrder(order, "Invalid area coordinate operands");
+    }
+
+    if (state.areaPath == null) {
+        throw invalidOrder(order, "Area has no active path");
+    }
+
+    for (int offset = 0; offset < operands.length; offset += 4) {
+
+        int x = coordinate(order, offset);
+        int y = coordinate(order, offset + 2);
+
+        int[] point = transformCoordinate(x, y);
+
+        if (offset == 0 && state.areaPath.getCurrentPoint() == null) {
+            state.areaPath.moveTo(point[0], point[1]);
+        } else {
+            state.areaPath.lineTo(point[0], point[1]);
+        }
+
+        state.x = x;
+        state.y = y;
+        state.hasCurrentPosition = true;
+    }
+}
+
+private static void appendAreaCoordinatesOld(
+        GraphicPictureParser.Order order,
+        RenderState state) {
+
+    byte[] operands = order.getOperands();
+
+    if (operands.length < 8 || (operands.length % 4) != 0) {
+        throw invalidOrder(order, "Invalid area coordinate operands");
+    }
+
+    int x = coordinate(order, 0);
+    int y = coordinate(order, 2);
+
+    if (state.areaPath == null) {
+        throw invalidOrder(order, "Area has no active path");
+    }
+
+    if (state.areaPath.getCurrentPoint() == null) {
+        state.areaPath.moveTo(x, y);
+    } else {
+        state.areaPath.lineTo(x, y);
+    }
+
+    for (int offset = 4; offset < operands.length; offset += 4) {
+        x = coordinate(order, offset);
+        y = coordinate(order, offset + 2);
+
+        state.areaPath.lineTo(x, y);
+    }
+
+    state.x = x;
+    state.y = y;
+    state.hasCurrentPosition = true;
+}
+
     private static void renderCharacterStringOld(
         Graphics2D g,
         GraphicPictureParser.Order order,
@@ -941,7 +1105,19 @@ System.out.printf(
 	 * Current diagnostic assumption: X increases rightward; Y increases downward.
 	 * No scaling is applied because the logical surface is 720 x 384.
 	 */
-	private static int[] transformCoordinate(int x, int y) {
+    private static int[] transformCoordinate(int x, int y) {
+
+    int imageX = (int) Math.round(
+            x * (WIDTH - 1) / 32767.0);
+
+    // Native graphics Y increases upward; Java image Y increases downward.
+    int imageY = HEIGHT - 1 - (int) Math.round(
+            y * (HEIGHT - 1) / 32767.0);
+
+    return new int[] { imageX, imageY };
+}
+
+	private static int[] transformCoordinateOld(int x, int y) {
 		return new int[] { x, y };
 	}
 
@@ -1049,7 +1225,8 @@ System.out.printf(
 
 		case 0xFF08:
 			// Background Defaults
-			return null;
+            return Color.BLUE;          // DEBUG only!!!
+			//return null;
 
 		default:
 			throw new IllegalArgumentException(String.format("Reserved Set Extended Color value 0x%04X", value));
@@ -1110,5 +1287,7 @@ System.out.printf(
 		int characterSet = 0x00;
 		int characterPrecision = 0x00;
 		int characterDirection = 0x00;
+        int patternSymbol = 0x0F;
+        Path2D.Double areaPath;
 	}
 }

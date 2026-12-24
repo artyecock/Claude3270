@@ -138,6 +138,30 @@ public class TN3270Session extends JPanel implements KeyListener {
 		MODELS.put("3290", new Dimension(160, 62));
 	}
 
+	/**
+		* Character cell (width x height, in pels) of the real device for each model,
+		* from the GDDM Base Application Programming Reference, Table 4 "Device
+		* cell-size dimensions". This is what the emulator advertises as SDW/SDH; it is
+		* independent of the font or window size, which only affect on-screen scaling.
+		* Model 3278-5 is not listed in that table; 9x12 is assumed.
+		*/
+	private static final Map<String, Dimension> CELLS = new HashMap<>();
+	static {
+		CELLS.put("3278-2", new Dimension(9, 16));
+		CELLS.put("3278-3", new Dimension(9, 16));
+		CELLS.put("3278-4", new Dimension(9, 12));
+		CELLS.put("3278-5", new Dimension(9, 12));
+		CELLS.put("3279-2", new Dimension(9, 12));
+		CELLS.put("3279-3", new Dimension(9, 12));
+		CELLS.put("3290", new Dimension(9, 16));
+	}
+
+	/** Cell size for a model name; unknown models fall back like ScreenModel does (3278-2). */
+	private static Dimension cellFor(String modelName) {
+		Dimension d = CELLS.get(modelName);
+		return d != null ? d : CELLS.get("3278-2");
+	}
+
 	private static final int STATE_DATA = 0;
 	private static final int STATE_IAC = 1;
 	private static final int STATE_SB = 2;
@@ -147,7 +171,6 @@ public class TN3270Session extends JPanel implements KeyListener {
 	private static final int STATE_DONT = 6;
 
 	private static final byte SFID_SET_REPLY_MODE = (byte) 0x09;
-	private static final int SFID_LPS = 0x0D; // Load Programmed Symbols (GA23-0059 §6.14)
 
 	private boolean scsCtlCodes = false;
 	private boolean bindImage = false;
@@ -459,7 +482,7 @@ public class TN3270Session extends JPanel implements KeyListener {
 		this.modelName = (modelName != null && !modelName.trim().isEmpty()) ? modelName.trim() : "3278-2";
 		this.screenModel = new ScreenModel(this.modelName, MODELS);
 		this.symbolSetRegistry = new SymbolSetRegistry();
-		this.gddmFrameBuffer = new GddmFrameBuffer();
+		this.gddmFrameBuffer = new GddmFrameBuffer(cellFor(this.modelName).height);
 		this.terminalPanel = new TerminalPanel(screenModel);
 		this.terminalPanel.setSymbolSetRegistry(symbolSetRegistry);
 		this.terminalPanel.setGddmFrameBuffer(gddmFrameBuffer);
@@ -1291,8 +1314,9 @@ public class TN3270Session extends JPanel implements KeyListener {
 				terminalPanel.clearGraphicPictureImage();
 			}
 
-			// GA23-0059: Erase Write implicitly erases all loaded symbol sets (LSS).
-			symbolSetRegistry.clearAll();
+			// Loaded symbol sets (LSS) are NOT cleared by Erase Write: GA23-0059's
+			// Erase/Write description does not list it, and Load PS has its own CLEAR
+			// flag. A host may load a set and then send Erase Write.
 			// GDDM raster tiles (SFID 0x06) are NOT cleared by Erase Write.
 			// The host sends tiles first, then an Outbound3270DS (SFID 0x40) with an
 			// Erase Write to lay down the charset/position data. Clearing here would
@@ -2813,16 +2837,20 @@ public class TN3270Session extends JPanel implements KeyListener {
 					sendQueryResponse();
 			} else if (sfid == 0x03)
 				handleGddmEraseReset(data, i, length);
-			else if (sfid == 0x06)
-				handleGddmRasterTile(data, i, length);
+			else if (sfid == 0x06) {
+				// Load Programmed Symbols. GDDM raster tiles (LCID E4/E5/E7) go to
+				// the raster frame buffer; every other LCID is an ordinary LSS.
+				if (length >= 5 && GddmFrameBuffer.isGddmCharset(data[i + 4] & 0xFF))
+					handleGddmRasterTile(data, i, length);
+				else
+					handleLoadProgrammedSymbols(data, i, length);
+			}
 			else if (sfid == SFID_DATA_CHAIN)
 				handleDataChain(data, i, length);
 			else if (sfid == SFID_SET_REPLY_MODE)
 				handleSetReplyModeSF(data, i, length);
 			else if (sfid == SFID_DEST_ORIGIN)
 				handleServiceRequest(data, i, length);
-			else if (sfid == SFID_LPS)
-				handleLoadProgrammedSymbols(data, i, length);
 			else if (sfid == 0x40)
 				handleOutbound3270DS(data, i, length);
 
@@ -2876,53 +2904,78 @@ public class TN3270Session extends JPanel implements KeyListener {
 	}
 
 	/**
-	 * Handles a Load Programmed Symbols (LPS) structured field (SFID 0x0D).
+	 * Handles a Load Programmed Symbols (Load PS) structured field (SFID 0x06) for
+	 * a loadable symbol set (GA23-0059 chapter 5). Offsets are from the length
+	 * bytes:
 	 *
-	 * <p>
-	 * Format after the 3-byte length+SFID header (GA23-0059 §6.14):
-	 * </p>
-	 * 
 	 * <pre>
-	* Offset  Len  Field
-	*   0      1   FLAGS  — bit 0x80: erase set before reload; bit 0x40: partial load
-	*   1      1   SET-ID — symbol set being loaded (e.g. 0xC0)
-	*   2      2   Reserved
-	*   4      1   SDW    — symbol width in pels
-	*   5      1   SDH    — symbol height in pels
-	* then repeating per code point:
-	*   n      1   code point (EBCDIC)
-	*   n+1  sdh*ceil(sdw/8)  packed bit rows
+	 *   3  flags: 0x80 extended form, 0x40 clear set, low 5 bits = data type
+	 *   4  LCID (0xFF = RWS free)
+	 *   5  CHAR  first code point
+	 *   6  RWS
+	 *   7  P LENGTH (extended form only; parameters run 7..7+P-1)
+	 *   9  LW   (extended form) 10 LH
+	 *  data: glyph records, one per code point from CHAR upward
 	 * </pre>
+	 *
+	 * Type 1 is the 18-byte slice-plus-rows record (9 pels wide, see
+	 * {@link GddmFrameBuffer}); type 3 is LW x LH row-loaded bits. Compressed and
+	 * column/vector types are not handled.
 	 */
 	private void handleLoadProgrammedSymbols(byte[] data, int offset, int length) {
-		// Minimum viable field: 3 (length+SFID) + 6 (header) = 9 bytes
-		if (length < 9)
+		if (length < 7 || offset + length > data.length)
 			return;
 
-		int headerBase = offset + 3; // skip length(2) + SFID(1)
-		byte flags = data[headerBase];
-		byte setId = data[headerBase + 1];
-		int sdw = data[headerBase + 4] & 0xFF;
-		int sdh = data[headerBase + 5] & 0xFF;
+		int flags = data[offset + 3] & 0xFF;
+		byte lcid = data[offset + 4];
+		int code = data[offset + 5] & 0xFF;
+		int type = flags & 0x1F;
+		boolean extended = (flags & 0x80) != 0;
 
-		if (sdw == 0 || sdh == 0)
+		if ((lcid & 0xFF) == 0xFF)
 			return;
+		if ((flags & 0x40) != 0)
+			symbolSetRegistry.clearSet(lcid);
 
-		// Erase existing glyphs for this set if the host requests it
-		if ((flags & 0x80) != 0)
-			symbolSetRegistry.clearSet(setId);
-
-		int rowBytes = (sdw + 7) / 8;
-		int glyphBytes = rowBytes * sdh;
-		int pos = offset + 9; // first code-point record
+		int lw = 0, lh = 0, pos = offset + 7;
+		if (extended) {
+			if (length < 8)
+				return;
+			int p = data[offset + 7] & 0xFF;
+			if (p >= 4)
+				lw = data[offset + 9] & 0xFF;
+			if (p >= 4)
+				lh = data[offset + 10] & 0xFF;
+			pos = offset + 7 + p;
+			// SDPP (byte 8, bit 0x01): self-defining parameters precede the glyph
+			// data, ended by X'02FF'. Skip them (Symbol Envelope Table etc.).
+			if (p >= 2 && (data[offset + 8] & 0x01) != 0) {
+				while (pos < offset + length) {
+					int plen = data[pos] & 0xFF;
+					if (plen == 2 && pos + 1 < offset + length && (data[pos + 1] & 0xFF) == 0xFF) {
+						pos += 2;
+						break;
+					}
+					if (plen == 0)
+						return;
+					pos += plen;
+				}
+			}
+		}
 		int end = offset + length;
 
-		while (pos + 1 + glyphBytes <= end) {
-			int codePoint = data[pos] & 0xFF;
-			byte[] glyphRows = new byte[glyphBytes];
-			System.arraycopy(data, pos + 1, glyphRows, 0, glyphBytes);
-			symbolSetRegistry.load(setId, codePoint, sdw, sdh, glyphRows);
-			pos += 1 + glyphBytes;
+		if (type == 1) {
+			int h = cellFor(modelName).height;
+			while (pos + 18 <= end && code <= 0xFE) {
+				symbolSetRegistry.loadType1(lcid, code++, h, java.util.Arrays.copyOfRange(data, pos, pos + 18));
+				pos += 18;
+			}
+		} else if (type == 3 && lw > 0 && lh > 0) {
+			int glyphBytes = ((lw + 7) / 8) * lh;
+			while (pos + glyphBytes <= end && code <= 0xFE) {
+				symbolSetRegistry.load(lcid, code++, lw, lh, java.util.Arrays.copyOfRange(data, pos, pos + glyphBytes));
+				pos += glyphBytes;
+			}
 		}
 	}
 
@@ -3261,16 +3314,9 @@ public class TN3270Session extends JPanel implements KeyListener {
 			int rows = screenModel.getAlternateRows();
 			int cols = screenModel.getAlternateCols();
 
-			int sdw = 9;
-			int sdh = 14;
-			if (terminalPanel != null) {
-				int cw = terminalPanel.getCellWidth();
-				int ch = terminalPanel.getCellHeight();
-				if (cw >= 1 && cw <= 255)
-					sdw = cw;
-				if (ch >= 1 && ch <= 255)
-					sdh = ch;
-			}
+			Dimension cell = cellFor(modelName);
+			int sdw = cell.width;
+			int sdh = cell.height;
 
 			// ---------------------------------------------------------------------
 			// Query Reply Summary (QCODE 0x80)
@@ -3309,6 +3355,147 @@ public class TN3270Session extends JPanel implements KeyListener {
 					(byte) 0xB4, // IBM Summary (capability flag for z/VM)
 					(byte) 0xB6 // IBM Defined Data Stream
 			});
+			// ---------------------------------------------------------------------
+			// SKETCH ONLY (no live code): graphics Query Replies B0-B4 and B6.
+			//
+			// Source: GA18-2261 (3179-G) section 3.2.5, pages 3-31 to 3-38, and
+			// GA23-0059 chapter 6 (which only gives the 4-byte envelope and refers to
+			// "graphics product publications" for the DATA).
+			//
+			// None of this is sent today. The Summary above lists 0xB0-0xB6, but with
+			// different meanings than these manuals give (see the NOTE above), and no
+			// reply body is written for them. Neither manual says a host must see
+			// these replies before it sends a Graphic Picture (SFID 0F10); GOCA
+			// rendering works without them. Adding them would change what z/VM reads
+			// from the Summary, so any change needs a live test.
+			//
+			// The values below are the real 3179-G's, adjusted only where noted to
+			// match what GraphicPictureParser / GraphicPictureRenderer accept. Each
+			// reply is: LL LL 81 <QCODE> <data>.
+			//
+			// --- B0 Segment (3179-G length 0x0015 = 21 bytes) -------------------
+			//   81 B0
+			//   00            reserved
+			//   02 00         drawing order subset level 2
+			//   00 00         maximum size of segment storable
+			//   FF FF         maximum size of segment data
+			//   05 02 00 80 00      self-defining parameter, set 00 (Drawing Attributes):
+			//                       len 5, property vector 02, set id 00,
+			//                       flags 0x80 = UNDPT underpaint mix honoured
+			//   05 02 04 80 00      set 04 (Pattern/Area Attributes): flags 0x80 = IMMBND
+			//                       immediate area boundary drawn
+			//   Notes: the parser keys on Begin Segment (0x70, parameter length 0x0C)
+			//   and handles drawing orders 00 01 04 0A 18 19 21 26 33 34 35 38 39 3A 3E
+			//   60 68 81 83 91 92 93 A1 C1 C3 D1 E1. It does NOT handle Set Mix 0C,
+			//   Background Mix 0D, Marker C2/82/29/37/3B/3C, Fillet C5/85, Full Arc
+			//   C7/87, Arc Parameters 22, Pattern 08/28 or End of Symbol Definition FF,
+			//   all of which the 3179-G manual lists among its supported orders
+			//   (Figure 3-4). Advertising level 2 would overstate what the emulator
+			//   draws, and the manuals show no lower level to advertise instead. The
+			//   parser throws on an unknown order, so a host that believes level 2 and
+			//   sends one of them gets no picture for that Graphic Picture.
+			//
+			// --- B1 Procedure (3179-G length 0x0015 = 21 bytes) ------------------
+			//   81 B1
+			//   00            flags: 0 = built-in procedure is not auto-started
+			//   01 00         procedure subset level 1
+			//   00 00         maximum size of procedure storable
+			//   FF FF         maximum size of procedure data
+			//   06 00         maximum size of data storable (0x0600)
+			//   06 00         maximum size of data unit data (0x0600)
+			//   06 01 FF FF FF F0   self-defining parameter: built-in procedure 1,
+			//                       BP1 for an output-only device
+			//   Notes: GOCA here uses Graphic Picture (0F10) with Begin Segment only.
+			//   Begin Procedure (0x30) and Begin Data Unit (0x40) are not parsed, so
+			//   the real values describe a feature the emulator does not have. Sending
+			//   B1 at all may invite procedure traffic. Probably better left out.
+			//
+			// --- B2 Line Type (3179-G length 0x0018 = 24 bytes) -------------------
+			//   81 B2
+			//   00            reserved
+			//   09            number of pairs   (3179-G sends 9; see note)
+			//   00 07  01 01  02 02  03 03  04 04  05 05  06 06  07 07  08 08
+			//                 attribute value / device action pairs
+			//   Notes: GraphicPictureRenderer.createLineStroke maps 00 and 07 to
+			//   solid, 01 dotted, 02 short dashed, 03 dash-dot, 04 double dotted,
+			//   05 long dashed, 06 dash-double-dot and 08 invisible, so it covers all
+			//   nine values. 9 pairs x 2 bytes = 18, plus 6 header bytes = 24 = 0x18.
+			//
+			// --- B3 Port (3179-G length 0x000F or 0x0011) -----------------------
+			//   One reply per port (mouse locator, mouse button, AID key button; or
+			//   cursor-move-key locator and AID key button when no mouse is attached).
+			//   81 B3  <PTID(2)> <TYPE> <flags> then a locator or button descriptor
+			//     TYPE 02 = locator (descriptor: 09 01 DEVID(2) LTYPE=02 LOVAL=8000
+			//                        HIVAL=7FFF; DEVID 0001 keyboard, 0003 mouse)
+			//     TYPE 08 = simple button (descriptor: 07 03 DEVID(2) FLAGS BNO(2);
+			//                        BNO 0002 mouse, 001C keyboard)
+			//   Notes: the emulator has no graphics input (no locator, no queued mode,
+			//   no mouse reporting), so there is nothing truthful to advertise here.
+			//   Leave out unless GOCA input is added.
+			//
+			// --- B4 Graphic Color (3179-G length 0x003D = 61 bytes) ----------------
+			//   81 B4
+			//   00            reserved
+			//   04            index of default foreground CAV   (green in the table below)
+			//   00            index of default background CAV   (black)
+			//   01            number of intensity levels supported
+			//   FF            colour table identity
+			//   00 08         number of colour entries
+			//   00 08         number of intensity definitions following
+			//   then 8 entries of 6 bytes. Layout inferred from the pattern in the
+			//   rows below, not stated in the extracted text:
+			//   <index(2)> <red> <blue> <green> <00>
+			//     000000 000000  black
+			//     000100 010000  blue
+			//     000201 000000  red
+			//     000301 010000  pink
+			//     000400 000100  green
+			//     000500 010100  turquoise
+			//     000601 000100  yellow
+			//     000701 010100  white
+			//   Notes: the PDF text extraction of this table is noisy; the entry bytes
+			//   above are as extracted and need checking against the page image before
+			//   use. The renderer's mapColor uses these indices: 0 default (white),
+			//   1 blue, 2 red, 3 pink, 4 green, 5 cyan (turquoise approximation),
+			//   6 yellow, 7 white, 8 black. The 3179-G reply names index 04 (green) as
+			//   the default foreground, but the renderer's DEFAULT_COLOR is white. If B4
+			//   is ever sent, one of them should change.
+			//
+			// --- B6 Graphic Symbol Sets (3179-G length 0x0085; one digit is unclear in
+			//     the extracted text, and the length depends on the descriptors sent) ---
+			//   81 B6
+			//   byte 4  flags: bit 1 MULTID in Load PS supported, bit 2 Load PS
+			//           supported, bit 3 Load PS extension supported => 0x70
+			//   byte 5  bit 0 = multiple plane loading supported => 0x80
+			//   09            default slot width   (SDW)
+			//   0C            default slot height  (SDH)
+			//   01 00         subset for VSS
+			//   02            number of format groups
+			//   00 00 00 00   format group 1
+			//   70 00 00 00   format group 2   (if this uses the same bit mapping as
+			//                 FORM in the Character Sets reply, 0x70 is types 1, 2 and
+			//                 3 and 0x50 would be the types the emulator decodes;
+			//                 the extracted text doesn't say, so check before use)
+			//   then nine symbol store definition descriptors on the 3179-G, each 0x10
+			//   (or 0x0B) long:
+			//     L, 01 (symbol store definition), RWS store id,
+			//     FLAGS (b0 LOAD, b1 MCOLOR, b2 CHAR, b3 CB, b4 DYNSTOR, b5 ECHAREQ),
+			//     LCID, CAPUSE, CURUSE, CAPLOAD, CURLOAD, SW, SH, 00, GCID(4)
+			//   Notes: this is the reply that ties GOCA to the Load PS work. It must
+			//   agree with the Character Sets reply (QCODE 0x85) already sent: RWS
+			//   stores 2-7 are advertised there as loadable, FORM types 1 and 3.
+			//   The 3179-G reply says "multiple plane loading supported"; the emulator
+			//   does not decode the COLOR field (see docs/GDDM-RASTER-RENDERING.md
+			//   section 10.3), so bit 0 of byte 5 should be 0 until colour planes are
+			//   implemented. SDW/SDH should come from cellFor(modelName), not the
+			//   3179-G's fixed 9x12. GraphicPictureRenderer.renderCharacterString
+			//   draws set 0xF0 with the AWT font and sets 0x40-0xEF from
+			//   SymbolSetRegistry, so the descriptors for RWS 2-7 should map LCIDs in
+			//   that range; the 3179-G manual says its image symbol sets use code
+			//   points X'40'-X'FE'.
+			// ---------------------------------------------------------------------
+
+
 
 			// ---------------------------------------------------------------------
 			// Usable Area (QCODE 0x81)
@@ -3331,28 +3518,34 @@ public class TN3270Session extends JPanel implements KeyListener {
 			});
 
 			// ---------------------------------------------------------------------
-			// Character Sets (QCODE 0x85)
-			// FLAGS bit 0x01 = Loadable Character Sets supported.
-			// FLAGS bit 0x02 = Charset Descriptor(s) present.
-			// SDW=9 / SDH=15: matches the authentic IBM 3279 Color Display Station cell
-			// size.
-			// The 3279 used a 9×15 pel cell box (8×14 active pixels + 1 col / 1 row
-			// spacing).
-			// GDDM sizes its raster glyphs to the advertised SDH, so SDH=15 causes the host
-			// to send 15-row glyphs. At a typical charH of 15–17, this is near 1:1 and
-			// eliminates the horizontal dash artefacts caused by the 14→17 row scale
-			// factor.
-			// PCOMM also uses SDW=9/SDH=15 for the same reason.
-			// One 8-byte descriptor for the default set:
-			// SET-ID 0x00, FLAGS 0x00 (z/VM WSFQRY flags 0x20 as "Unexpected value"),
-			// LCID 0x00, CGCSGID zeroes.
+			// Character Sets (QCODE 0x85) — GA23-0059 chapter 6
+			// Byte 4 flags: 0x80 ALT (GE), 0x40 MULTID, 0x20 LOADABLE (Load PS
+			// supported), 0x10 EXT (Load PS extended form), 0x08 MS, 0x04 CH2,
+			// 0x02 GF (CGCSGID present). 0xB2 = ALT+LOADABLE+EXT+GF.
+			// SDW/SDH are the real device cell for the emulated model (see CELLS), e.g.
+			// 9x12 for 3279-2/-3 and 9x16 for 3278-2/-3. They never depend on the font
+			// or window size; the panel scales the picture to fit instead.
+			// GDDM sizes its raster glyphs to the advertised SDH.
+			// FORM (bytes 8-11, bit 0 = MSB): type 1 (18-byte) = 0x40, type 3
+			// (row loading) = 0x10 — the two handleLoadProgrammedSymbols decodes.
+			// DL = 7: each descriptor is SET, FLAGS, LCID, CGCSGID(4).
+			// Descriptors: base set 00 (z/VM WSFQRY flags 0x20 as "Unexpected value"),
+			// APL set 01, then loadable sets 02-07 (FLAGS 0xC0 = LOAD + TRIPLE,
+			// LCID FF = free). 2-7 are the RWS numbers seen in captures: shuttle1
+			// loads LCIDs C1-C6 into RWS 2-7, GDDM raster tiles use RWS 4, 5 and 7.
 			// ---------------------------------------------------------------------
-			baos.write(new byte[] { 0x00, 0x1B, // length
+			baos.write(new byte[] { 0x00, 0x45, // length = 13 + 8 descriptors * 7
 					(byte) 0x81, (byte) 0x85, // Query Reply Character Sets
-					(byte) 0x82, // flags
-					// 0x00, 0x16, 0x19, // flag, sdw, sdh
-					0x00, (byte) sdw, (byte) sdh, 0x00, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00, 0x02, (byte) 0xB9,
-					0x00, 0x25, 0x01, 0x00, (byte) 0xF1, 0x03, (byte) 0xC3, 0x01, 0x36 });
+					(byte) 0xB2, // flags
+					0x00, (byte) sdw, (byte) sdh, 0x50, 0x00, 0x00, 0x00, 0x07,
+					0x00, 0x00, 0x00, 0x02, (byte) 0xB9, 0x00, 0x25, // SET 00
+					0x01, 0x00, (byte) 0xF1, 0x03, (byte) 0xC3, 0x01, 0x36, // SET 01 (APL)
+					0x02, (byte) 0xC0, (byte) 0xFF, 0x00, 0x00, 0x00, 0x00, // SET 02 loadable
+					0x03, (byte) 0xC0, (byte) 0xFF, 0x00, 0x00, 0x00, 0x00, // SET 03 loadable
+					0x04, (byte) 0xC0, (byte) 0xFF, 0x00, 0x00, 0x00, 0x00, // SET 04 loadable
+					0x05, (byte) 0xC0, (byte) 0xFF, 0x00, 0x00, 0x00, 0x00, // SET 05 loadable
+					0x06, (byte) 0xC0, (byte) 0xFF, 0x00, 0x00, 0x00, 0x00, // SET 06 loadable
+					0x07, (byte) 0xC0, (byte) 0xFF, 0x00, 0x00, 0x00, 0x00 }); // SET 07 loadable
 
 			// ---------------------------------------------------------------------
 			// Color (QCODE 0x86)

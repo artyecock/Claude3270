@@ -586,6 +586,13 @@ int targetCellW = Math.max(1, (int) Math.round(targetCellH * CELL_ASPECT));
 
 		boolean blinkVisible = this.blinkState;
 
+		// Loadable-symbol-set glyphs are collected at native glyph resolution and
+		// stretched over the grid once (like the GDDM overlay). Scaling each 9x12
+		// glyph separately into an 8x17 cell drops/doubles pel rows and columns at
+		// every cell boundary, which shows as a grid of faint lines.
+		java.awt.image.BufferedImage lssImg = null;
+		int lssGW = 0, lssGH = 0;
+
 		for (int row = 0; row < rows; row++) {
 			for (int col = 0; col < cols; col++) {
 				int pos = row * cols + col;
@@ -790,7 +797,8 @@ int targetCellW = Math.max(1, (int) Math.round(targetCellH * CELL_ASPECT));
 				g2d.setColor(fg);
 	
 				// Display vertical bars as tall lines
-				if (c == '|' || c == '\u2502' || c == '¦') {
+				// Not for loadable-set cells: code 4F/6A there is a glyph, not a bar.
+				if ((cs == 0 || cs == CHARSET_APL) && (c == '|' || c == '\u2502' || c == '¦')) {
 					int centerX = x + (charWidth / 2);
 					int barWidth = Math.max(1, charWidth / 5);
 					g2d.fillRect(centerX - barWidth/2, y, barWidth, charHeight);
@@ -811,13 +819,19 @@ int targetCellW = Math.max(1, (int) Math.round(targetCellH * CELL_ASPECT));
 							(codePoint >= 0) ? symbolSetRegistry.glyph(cs, codePoint) : null;
 		
 					if (glyph != null) {
-						// Colorise: fill cell with fg, then mask with glyph alpha.
-						Composite saved = g2d.getComposite();
-						g2d.setColor(fg);
-						g2d.fillRect(x, y, charWidth, charHeight);
-						g2d.setComposite(AlphaComposite.DstIn);
-						g2d.drawImage(glyph, x, y, charWidth, charHeight, null);
-						g2d.setComposite(saved);
+						if (lssImg == null) {
+							lssGW = glyph.getWidth();
+							lssGH = glyph.getHeight();
+							lssImg = new java.awt.image.BufferedImage(cols * lssGW, rows * lssGH,
+									java.awt.image.BufferedImage.TYPE_INT_ARGB);
+						}
+						int argb = fg.getRGB() | 0xFF000000;
+						int gw = Math.min(lssGW, glyph.getWidth());
+						int gh = Math.min(lssGH, glyph.getHeight());
+						for (int gy = 0; gy < gh; gy++)
+							for (int gx = 0; gx < gw; gx++)
+								if ((glyph.getRGB(gx, gy) >>> 24) != 0)
+									lssImg.setRGB(col * lssGW + gx, row * lssGH + gy, argb);
 						if (overscoreControl)
 							g2d.fillRect(x, y + 1, charWidth, 1);
 						if (underscore && !isHidden)
@@ -844,6 +858,18 @@ int targetCellW = Math.max(1, (int) Math.round(targetCellH * CELL_ASPECT));
 			}
 			}
 	
+			if (lssImg != null) {
+				Object prevInterp = g2d.getRenderingHint(RenderingHints.KEY_INTERPOLATION);
+				g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+				g2d.drawImage(lssImg, marginLeft, marginTop, marginLeft + cols * charWidth,
+						marginTop + rows * charHeight, 0, 0, lssImg.getWidth(), lssImg.getHeight(), null);
+				if (prevInterp != null)
+					g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION, prevInterp);
+				else
+					g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
+							RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
+			}
+
 			// 4b. DRAW GDDM RASTER OVERLAY (over character cells, under cursor)
 				// render() produces a cols*charWidth × rows*charHeightNoLeading ARGB image.
 				// charHeightNoLeading = ascent+descent (no leading) so GLYPH_H=14 rows map 1:1
@@ -874,7 +900,6 @@ int targetCellW = Math.max(1, (int) Math.round(targetCellH * CELL_ASPECT));
 						// Native 3179-G Graphic Picture overlay.
 BufferedImage graphicImage = graphicPictureImage;
 
-if (graphicImage != null) {
     g2d.drawImage(
         graphicImage,
         marginLeft,
@@ -883,7 +908,6 @@ if (graphicImage != null) {
         rows * charHeight,
         null
     );
-}
 	
 			// 5. DRAW CURSOR & CROSSHAIR
 		if (!screenModel.isKeyboardLocked() && hasFocus()) {

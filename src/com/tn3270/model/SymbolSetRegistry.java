@@ -7,8 +7,8 @@ import java.util.Map;
 /**
  * Stores per-code-point glyph bitmaps for Loadable Symbol Sets (LSS).
  *
- * <p>When a host sends a Load Programmed Symbols (LPS) structured field
- * (SFID 0x0D, GA23-0059 §6.14), the bitmap rows for each code point are
+ * <p>When a host sends a Load Programmed Symbols (Load PS) structured field
+ * (SFID 0x06, GA23-0059 chapter 5), the bitmap rows for each code point are
  * decoded here into {@link BufferedImage}s of type {@code TYPE_INT_ARGB}.
  * Each image uses the alpha channel as a 1-bit mask:
  * <ul>
@@ -73,8 +73,27 @@ public class SymbolSetRegistry {
     }
 
     /**
+     * Stores one Load PS type 1 glyph record: a 2-byte vertical slice
+     * (pixel column 0, bit 15 = top row) followed by row bytes (pixel
+     * columns 1-8). The glyph is 9 pels wide.
+     *
+     * @param height rows to keep (the device cell height, at most 16)
+     * @param record the 18-byte type 1 record
+     */
+    public void loadType1(byte setId, int codePoint, int height, byte[] record) {
+        int h = Math.min(height, 16);
+        byte[] packed = new byte[2 * h];
+        for (int r = 0; r < h; r++) {
+            int bits = GddmFrameBuffer.rowBits(record, r) << 7; // 9 bits, MSB first, in 16
+            packed[2 * r]     = (byte) (bits >> 8);
+            packed[2 * r + 1] = (byte) bits;
+        }
+        load(setId, codePoint, GddmFrameBuffer.GLYPH_W, h, packed);
+    }
+
+    /**
      * Removes all loaded glyphs for a single set.
-     * Called when the LPS FLAGS byte has bit 0x80 set (Erase before reload).
+     * Called when the Load PS CLEAR flag is set.
      *
      * @param setId the set ID to clear (signed Java byte; widened internally)
      */

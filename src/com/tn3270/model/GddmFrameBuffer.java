@@ -8,14 +8,22 @@ import java.util.Set;
 
 /**
  * Glyph store and renderer for GDDM SFID 0x06 raster tile content.
+ *
+ * <p>Glyph records are the 3270 "Load PS" type 1 (18-byte) form: a 2-byte
+ * 16-bit vertical slice followed by 8-bit horizontal row slices. The vertical
+ * slice is pixel column 0 of the 9-wide cell (bit 15 = top row); the row bytes
+ * are pixel columns 1-8. For a 9x12 cell the last 4 bytes are zero.
  */
 public class GddmFrameBuffer {
 
-    /** Glyph width in pixels (8-bit rows, 1 byte per row). */
-    public static final int GLYPH_W = 8;
+    /** Glyph width in pixels: 1 column from the vertical slice + 8 from the row bytes. */
+    public static final int GLYPH_W = 9;
 
-    /** Default glyph height for legacy captures (e.g., SDH=14). */
-    public static final int DEFAULT_GLYPH_H = 14;
+    /** Bytes of vertical slice at the start of each glyph record. */
+    private static final int SLICE_BYTES = 2;
+
+    /** Default glyph height (9x12 cell). */
+    public static final int DEFAULT_GLYPH_H = 12;
 
     /** Default trailing zero-padding bytes per glyph record in SFID 0x06 tiles. */
     public static final int DEFAULT_RECORD_PAD = 4;
@@ -44,8 +52,9 @@ public class GddmFrameBuffer {
         this(DEFAULT_GLYPH_H, DEFAULT_RECORD_PAD);
     }
 
+    /** Type 1 records are always 18 bytes: 2-byte slice + 16 row bytes, zero-padded below the cell height. */
     public GddmFrameBuffer(int glyphHeight) {
-        this(glyphHeight, DEFAULT_RECORD_PAD);
+        this(glyphHeight, Math.max(0, 16 - glyphHeight));
     }
 
     public GddmFrameBuffer(int glyphHeight, int recordPad) {
@@ -57,7 +66,7 @@ public class GddmFrameBuffer {
         }
         this.glyphHeight = glyphHeight;
         this.recordPad = recordPad;
-        this.recordBytes = glyphHeight + recordPad;
+        this.recordBytes = SLICE_BYTES + glyphHeight + recordPad;
     }
 
     public int getGlyphHeight() {
@@ -117,8 +126,8 @@ public class GddmFrameBuffer {
         int code    = xOff;
 
         while (dataOff + recordBytes <= len) {
-            byte[] rows = new byte[glyphHeight];
-            System.arraycopy(payload, dataOff, rows, 0, glyphHeight);
+            byte[] rows = new byte[SLICE_BYTES + glyphHeight];
+            System.arraycopy(payload, dataOff, rows, 0, rows.length);
 
             int key = (setId << 8) | (code & 0xFF);
             byte[][] bands = glyphs.computeIfAbsent(key, k -> new byte[3][]);
@@ -134,6 +143,17 @@ public class GddmFrameBuffer {
     /** True if any glyph has been stored. */
     public boolean hasContent() {
         return hasContent;
+    }
+
+    /**
+     * Returns the 9-bit pixel row for glyph row {@code gr}: bit 8 (leftmost
+     * pixel) comes from the vertical slice, bits 7-0 from the row byte.
+     */
+    public static int rowBits(byte[] glyph, int gr) {
+        if (glyph == null || SLICE_BYTES + gr >= glyph.length) return 0;
+        int slice = ((glyph[0] & 0xFF) << 8) | (glyph[1] & 0xFF);
+        int left = (gr < 16) ? (slice >> (15 - gr)) & 1 : 0;
+        return (left << 8) | (glyph[SLICE_BYTES + gr] & 0xFF);
     }
 
     /**
@@ -172,9 +192,9 @@ public class GddmFrameBuffer {
                 int cellY = sr * glyphHeight;
 
                 for (int gr = 0; gr < glyphHeight; gr++) {
-                    int b0 = (bands[0] != null && gr < bands[0].length) ? (bands[0][gr] & 0xFF) : 0;
-                    int b1 = (bands[1] != null && gr < bands[1].length) ? (bands[1][gr] & 0xFF) : 0;
-                    int b2 = (bands[2] != null && gr < bands[2].length) ? (bands[2][gr] & 0xFF) : 0;
+                    int b0 = rowBits(bands[0], gr);
+                    int b1 = rowBits(bands[1], gr);
+                    int b2 = rowBits(bands[2], gr);
                     if ((b0 | b1 | b2) == 0) continue;
 
                     int py = cellY + gr;
@@ -184,7 +204,7 @@ public class GddmFrameBuffer {
                         int px = cellX + gx;
                         if (px >= imgW) break;
 
-                        int mask = 0x80 >> gx;
+                        int mask = 0x100 >> gx;
                         int r  = (b1 & mask) != 0 ? 0xFF : 0;
                         int g  = (b2 & mask) != 0 ? 0xFF : 0;
                         int bl = (b0 & mask) != 0 ? 0xFF : 0;
