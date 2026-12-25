@@ -785,7 +785,9 @@ int targetCellW = Math.max(1, (int) Math.round(targetCellH * CELL_ASPECT));
 				// Must be checked before background fill and drawString; a white SA COLOR on
 				// GDDM cells would otherwise paint a white rectangle that bleeds through the
 				// transparent parts of the GDDM overlay.
-				if (cs != 0 && cs != CHARSET_APL && gddmFrameBuffer != null && gddmFrameBuffer.hasContent()) {
+				// Only the GDDM sets (E4/E5/E7) are skipped: the frame buffer keeps its content
+				// after an Erase Write, and other loadable sets (LSS) must still be drawn.
+				if (GddmFrameBuffer.isGddmCharset(cs & 0xFF) && gddmFrameBuffer != null && gddmFrameBuffer.hasContent()) {
 					continue;
 				}
 	

@@ -1,5 +1,6 @@
 package com.tn3270;
 
+import static com.tn3270.constants.ProtocolConstants.AID_ATTN;
 import static com.tn3270.constants.ProtocolConstants.AID_CLEAR;
 import static com.tn3270.constants.ProtocolConstants.AID_ENTER;
 import static com.tn3270.constants.ProtocolConstants.AID_PA1;
@@ -32,6 +33,7 @@ import static com.tn3270.constants.ProtocolConstants.CMD_READ_BUFFER_F2;
 import static com.tn3270.constants.ProtocolConstants.CMD_READ_MODIFIED_06;
 import static com.tn3270.constants.ProtocolConstants.CMD_READ_MODIFIED_F6;
 import static com.tn3270.constants.ProtocolConstants.CMD_READ_MODIFIED_06;
+import static com.tn3270.constants.ProtocolConstants.CMD_READ_MODIFIED_ALL_0E;
 import static com.tn3270.constants.ProtocolConstants.CMD_READ_MODIFIED_ALL_6E;
 import static com.tn3270.constants.ProtocolConstants.CMD_WRITE_01;
 import static com.tn3270.constants.ProtocolConstants.CMD_WRITE_F1;
@@ -370,7 +372,14 @@ public class TN3270Session extends JPanel implements KeyListener {
 		}
 	}
 
-	private int lastAID = AID_ENTER;
+	// ---- AID / keyboard-restore bookkeeping (GA23-0059-4) ----
+	// The AID starts as "No AID generated" (X'60'), is set by an operator attention key, and is reset to X'60'
+	// by a write whose WCC has keyboard-restore on (WCC bit X'02'; PDF p.44) or by Erase All Unprotected (p.48).
+	private static final int AID_NO_AID = 0x60;
+	/** AID reported in the data of a Read Partition reply (inside the Inbound 3270DS structured field). */
+	private static final int AID_READ_PARTITION = 0x61;
+	private static final int WCC_KEYBOARD_RESTORE = 0x02;
+	private int lastAID = AID_NO_AID;
 	private boolean tn3270eMode = false;
 	private boolean tn3270eAttempted = false;
 	private int replyModeFlags = 0;
@@ -1342,39 +1351,20 @@ public class TN3270Session extends JPanel implements KeyListener {
 					SwingUtilities.invokeLater(this::snapWindow);
 				}
 			}
+			int wccValue = 0;
 			if (off < data.length) {
 				byte wcc = data[off++];
-				if ((wcc & WCC_RESET) != 0) {
-					if (!programCheckLatched)
-						keyboardLocked = false;
-					replyModeFlags = 0;
-
-					// GA23-0059 §4.1: WCC Reset bit (0x40) resets the reply mode to Field.
-					currentReplyMode = ReplyMode.FIELD;
-
-					// FIX: Reset Insert Mode on Keyboard Unlock
-					if (insertMode) {
-						insertMode = false;
-						// Visually reset cursor to Block (or user preference if we tracked it)
-						terminalPanel.setCursorStyle(TerminalPanel.CursorStyle.BLOCK);
-						if (statusBar != null)
-							statusBar.setStatus("Overwrite Mode");
-					}
-				}
+				wccValue = wcc & 0xFF;
+				applyWccReset(cmd, wcc);
 				if ((wcc & WCC_RESET_MDT) != 0)
 					screenModel.resetMDT();
 				if ((wcc & WCC_ALARM) != 0 && enableSound)
 					Toolkit.getDefaultToolkit().beep();
 
-				// GA23-0059 §4.1: the Write command begins at the "current buffer address",
-				// which is the buffer address pointer left by the previous command.
-				// After any Erase/Write that cleared the screen, that value is 0.
-				// A plain Write also starts at 0 — the buffer address pointer is NOT
-				// the cursor position. In practice nearly every Write stream opens
-				// with an SBA order, so this initial value is overridden immediately,
-				// but it must be 0, not getCursorPos(), to be correct when no SBA precedes
-				// data.
-				int initialPos = 0;
+				// GA23-0059-4 p.3-5 (PDF p.46): "If an SBA does not follow the WCC, the starting location is the
+				// buffer address where the cursor is positioned." After Erase/Write the cursor is already at 0
+				// (ScreenModel.clearScreen).
+				int initialPos = screenModel.getCursorPos();
 
 				try {
 					processOrders(data, off, initialPos);
@@ -1388,11 +1378,10 @@ public class TN3270Session extends JPanel implements KeyListener {
 					keyboardLockMonitor.notifyAll();
 				}
 			}
-			if (!programCheckLatched)
-				keyboardLocked = false;
+			applyWccRestore(wccValue);
 		} else if (cmd == CMD_READ_MODIFIED_F6 || cmd == CMD_READ_MODIFIED_06)
 			sendAID(lastAID, false);
-		else if (cmd == CMD_READ_MODIFIED_ALL_6E)
+		else if (cmd == CMD_READ_MODIFIED_ALL_6E || cmd == CMD_READ_MODIFIED_ALL_0E)
 			sendAID(lastAID, true);
 		else if (cmd == CMD_READ_BUFFER_02 || cmd == CMD_READ_BUFFER_F2)
 			sendReadBuffer();
@@ -1425,6 +1414,46 @@ public class TN3270Session extends JPanel implements KeyListener {
 
 		updateStatusBar();
 	}
+	/**
+	 * WCC reset bit (X'40'): resets the inbound reply mode to Field, and only after Erase/Write or Erase/Write
+	 * Alternate (GA23-0059-4 Table 3-3, PDF p.45-46). A plain Write ignores it. It does NOT unlock the keyboard; that
+	 * is the keyboard-restore bit's job (see applyWccRestore).
+	 */
+	private void applyWccReset(int cmd, int wcc) {
+		if ((wcc & WCC_RESET) == 0)
+			return;
+		boolean eraseWrite = cmd == CMD_ERASE_WRITE_05 || cmd == CMD_ERASE_WRITE_F5
+				|| cmd == CMD_ERASE_WRITE_ALTERNATE_0D || cmd == CMD_ERASE_WRITE_ALTERNATE_7E;
+		if (eraseWrite)
+			resetReplyModeToDefault();
+	}
+
+	/**
+	 * WCC keyboard-restore bit (X'02'), executed after the data is written: unlocks the keyboard and resets the AID to
+	 * "no AID generated" (PDF p.44). A latched program check keeps the keyboard locked until RESET.
+	 */
+	private void applyWccRestore(int wcc) {
+		if ((wcc & WCC_KEYBOARD_RESTORE) == 0)
+			return;
+		lastAID = AID_NO_AID;
+		if (programCheckLatched)
+			return;
+		keyboardLocked = false;
+		leaveInsertMode();
+	}
+
+	private void leaveInsertMode() {
+		// FIX: Reset Insert Mode on Keyboard Unlock
+		if (insertMode) {
+			insertMode = false;
+			// Visually reset cursor to Block (or user preference if we tracked it)
+			terminalPanel.setCursorStyle(TerminalPanel.CursorStyle.BLOCK);
+			if (statusBar != null)
+				statusBar.setStatus("Overwrite Mode");
+		}
+	}
+
+
 
 	/**
 	 * Replay a data stream for scroll-back functionality. This processes the data
@@ -1491,6 +1520,25 @@ public class TN3270Session extends JPanel implements KeyListener {
 			statusBar.clearProgramCheck();
 		terminalPanel.repaint();
 	}
+
+	/**
+	 * Character set of the field that contains pos: the type-43 extended attribute stored on the field's attribute cell
+	 * by SF (default 0) or SFE.  Looked up where it is needed, so nothing has to be tracked across SBA / PT / RA / EUA
+	 * (GA23-0059-4 p.4-11: the extended field attribute applies to the field's characters unless SA overrides it).
+	 */
+	private byte fieldCharsetAt(int pos) {
+		int fs = screenModel.findFieldStart(pos);
+		return (fs >= 0) ? screenModel.getCharset(fs) : 0;
+	}
+
+	/** Effective charset of the character about to be stored at pos: the SA charset if set, else the field's. */
+	private byte effectiveCharset(byte saCharset, int pos) {
+		if (saCharset != 0)
+			return saCharset;
+		int size = screenModel.getSize();
+		return fieldCharsetAt((pos + size - 1) % size); // pos itself may be an attribute cell being overwritten
+	}
+
 
 	private void processOrders(byte[] data, int offset, int initialPos) {
 		int p = initialPos;
@@ -1740,7 +1788,7 @@ public class TN3270Session extends JPanel implements KeyListener {
 				i += 2;
 
 				char repeatChar;
-				byte repeatCharset = activeCharset;
+				byte repeatCharset = effectiveCharset(activeCharset, p);
 				byte repeatRawCode;
 
 				// A GE sequence specifies a graphic character.
@@ -1779,7 +1827,7 @@ public class TN3270Session extends JPanel implements KeyListener {
 					} else if (value == 0x4F) {
 						repeatChar = '|';
 
-					} else if ((activeCharset & 0xFF) == (CHARSET_APL & 0xFF)) {
+					} else if ((effectiveCharset(activeCharset, p) & 0xFF) == (CHARSET_APL & 0xFF)) {
 
 						repeatChar = EBCDIC_TO_APL[value];
 
@@ -2020,7 +2068,7 @@ public class TN3270Session extends JPanel implements KeyListener {
 				} else if (b == 0x4F) {
 					c = '|';
 
-				} else if ((activeCharset & 0xFF) == (CHARSET_APL & 0xFF)) {
+				} else if ((effectiveCharset(activeCharset, p) & 0xFF) == (CHARSET_APL & 0xFF)) {
 
 					c = EBCDIC_TO_APL[b];
 
@@ -2034,7 +2082,7 @@ public class TN3270Session extends JPanel implements KeyListener {
 				screenModel.setFieldStart(p, false);
 				screenModel.setExtendedColor(p, activeColor);
 				screenModel.setHighlight(p, activeHighlight);
-				screenModel.setCharset(p, activeCharset);
+				screenModel.setCharset(p, effectiveCharset(activeCharset, p));
 
 				p = (p + 1) % bufLen;
 
@@ -2193,11 +2241,28 @@ public class TN3270Session extends JPanel implements KeyListener {
 		return raw;
 	}
 
+	/** Inverse of normalizeColor(): the model stores F1-F7 as 1-7; the wire value is F1-F7 (0 stays 0, others pass through). */
+	private static int colorToWire(byte c) {
+		int v = c & 0xFF;
+		return (v >= 1 && v <= 7) ? (0xF0 | v) : v;
+	}
+
 	private void sendReadBuffer() {
 		try {
+			sendData(buildReadBufferReply(lastAID));
+			keyboardLocked = true;
+			updateStatusBar();
+		} catch (IOException e) {
+			e.printStackTrace();
+		}
+	}
+
+	/** Inbound reply to Read Buffer: the AID, the cursor address, then every buffer position (SF/SFE and data). */
+	private byte[] buildReadBufferReply(int aid) {
+		{
 			ByteArrayOutputStream baos = new ByteArrayOutputStream();
 
-			baos.write(lastAID & 0xFF);
+			baos.write(aid & 0xFF);
 
 			int cPos = screenModel.getCursorPos();
 			byte[] addr = encode3270Address(cPos);
@@ -2229,7 +2294,7 @@ public class TN3270Session extends JPanel implements KeyListener {
 					// Do not reset running SA state here.
 					// SA state persists across field boundaries.
 
-					if (currentReplyMode == ReplyMode.CHARACTER && (c != 0 || h != 0 || cs != 0)) {
+					if (currentReplyMode != ReplyMode.FIELD) {
 
 						// Extended field attribute cell
 						baos.write(ORDER_SFE);
@@ -2251,7 +2316,7 @@ public class TN3270Session extends JPanel implements KeyListener {
 						// Foreground color
 						if (c != 0) {
 							baos.write(ATTR_FOREGROUND);
-							baos.write(c);
+							baos.write(colorToWire(c));
 						}
 
 						// Highlighting
@@ -2281,15 +2346,15 @@ public class TN3270Session extends JPanel implements KeyListener {
 						byte cs = charsets[i];
 
 						// Color SA
-						if (c != runningColor) {
+						if (isSaTypeListed(ATTR_FOREGROUND) && c != runningColor) {
 							baos.write(ORDER_SA);
 							baos.write(ATTR_FOREGROUND);
-							baos.write(c);
+							baos.write(colorToWire(c));
 							runningColor = c;
 						}
 
 						// Highlight SA
-						if (h != runningHighlight) {
+						if (isSaTypeListed(ATTR_HIGHLIGHTING) && h != runningHighlight) {
 							baos.write(ORDER_SA);
 							baos.write(ATTR_HIGHLIGHTING);
 							baos.write(h);
@@ -2297,7 +2362,7 @@ public class TN3270Session extends JPanel implements KeyListener {
 						}
 
 						// Charset SA
-						if (cs != runningCharset) {
+						if (isSaTypeListed(ATTR_CHAR_SET) && cs != runningCharset) {
 							baos.write(ORDER_SA);
 							baos.write(ATTR_CHAR_SET);
 							baos.write(cs);
@@ -2344,28 +2409,15 @@ public class TN3270Session extends JPanel implements KeyListener {
 				}
 			}
 
-			sendData(baos.toByteArray());
-			keyboardLocked = true;
-			updateStatusBar();
-
-		} catch (IOException e) {
-			e.printStackTrace();
+			return baos.toByteArray();
 		}
 	}
 
-	public void sendAID(int aid) {
-		sendAID(aid, false);
-	}
-
 	/**
-	 * @param includeProtected IBM GA23-0059: false = Read Modified (only
-	 *                         unprotected fields with MDT set — normal AID-key
-	 *                         behavior). true = Read Modified All (every field with
-	 *                         MDT set, protected or not — used only when the host
-	 *                         explicitly issues command 0x6E, never on a plain user
-	 *                         keystroke).
+	 * An operator attention key (ENTER, PF1-24, PA1-3, CLEAR, ...): remember it as the current AID and send the
+	 * Read Modified reply.
 	 */
-	public void sendAID(int aid, boolean includeProtected) {
+	public void sendAID(int aid) {
 		// FIX: Normalize to unsigned 0-255 to handle signed byte promotion
 		// 0xF8 as a byte is -8. We need it to be 248 to match the constants.
 		int cleanAid = aid & 0xFF;
@@ -2394,218 +2446,103 @@ public class TN3270Session extends JPanel implements KeyListener {
 			}
 		}
 
-		lastAID = cleanAid; // Update lastAID with clean value too
+		// "When data is transmitted, the most recent AID value is transmitted" (GA23-0059-4 p.3-8).
+		lastAID = cleanAid;
+		if (cleanAid == AID_CLEAR)
+			resetReplyModeToDefault(); // CLEAR returns the inbound reply mode to Field
+		sendReadReply(cleanAid, false);
+	}
 
-		int cPos = screenModel.getCursorPos();
-		streamRecorder.stagePreSend(screenModel, cleanAid, includeProtected);
+	/**
+	 * Host-issued Read Modified (false) or Read Modified All (true). This is an unsolicited read: it reports the
+	 * current AID (X'60' once the keyboard was restored, GA23-0059-4 p.3-9) and does not change the AID.
+	 *
+	 * @param readModifiedAll GA23-0059: false = Read Modified (unprotected fields with MDT set, and a short read
+	 *                        for PA1-3/CLEAR/SYSREQ). true = Read Modified All (every field with MDT set, protected
+	 *                        or not, whatever the AID).
+	 */
+	public void sendAID(int aid, boolean readModifiedAll) {
+		sendReadReply(aid & 0xFF, readModifiedAll);
+	}
+
+	private void sendReadReply(int aid, boolean readModifiedAll) {
+		streamRecorder.stagePreSend(screenModel, aid, readModifiedAll);
 		keyboardLocked = true;
 		updateStatusBar();
 		try {
-			ByteArrayOutputStream baos = new ByteArrayOutputStream();
-
-			// AIDs that never carry buffer data
-			if (aid == AID_CLEAR || aid == AID_PA1 || aid == AID_PA2 || aid == AID_PA3 || aid == AID_SYSREQ) {
-				baos.write(aid);
-				// optional: still send cursor for some hosts, but NEVER field data
-				sendData(baos.toByteArray()); // just the one-byte AID
-				return;
-			}
-
-			baos.write((byte) cleanAid);
-			baos.write(encode3270Address(cPos)[0]);
-			baos.write(encode3270Address(cPos)[1]);
-
-			if (cleanAid == AID_CLEAR)
-				resetReplyModeToDefault();
-
-			// 2. CRITICAL FIX: Handle Non-Contiguous AID Ranges
-			// PF1-PF9 are 0xF1-0xF9 (241-249)
-			// PF10-PF12 are 0x7A-0x7C (122-124)
-			boolean isPF1_9 = (cleanAid >= AID_PF1 && cleanAid <= AID_PF9);
-			boolean isPF10_12 = (cleanAid >= AID_PF10 && cleanAid <= AID_PF12);
-			boolean isPF13_24 = (cleanAid >= (AID_PF13 & 0xFF) && cleanAid <= (AID_PF24 & 0xFF));
-
-			boolean isReadMod = (cleanAid == AID_ENTER || isPF1_9 || isPF10_12 || isPF13_24 || cleanAid == AID_PA1
-					|| cleanAid == AID_PA2 || cleanAid == AID_PA3 || cleanAid == AID_CLEAR);
-
-			if (isReadMod) {
-				if (cleanAid == AID_ENTER || isPF1_9 || isPF10_12 || isPF13_24) {
-					int screenSize = screenModel.getSize();
-
-					// --- FIX: Detect Formatted vs Unformatted Screen ---
-					boolean isFormatted = false;
-					for (int i = 0; i < screenSize; i++) {
-						if (screenModel.isFieldStart(i)) {
-							isFormatted = true;
-							break;
-						}
-					}
-
-					if (isFormatted) {
-						int size = screenModel.getSize();
-
-						for (int i = 0; i < size; i++) {
-							if (!screenModel.isFieldStart(i))
-								continue;
-							if ((screenModel.getAttr(i) & 0x01) == 0) // MDT not set
-								continue;
-							if (!includeProtected && screenModel.isProtected(i))
-								continue;
-
-							// Field runs from (i+1) to the byte before the next field attribute
-							int nextField = screenModel.findNextField(i);
-							int fieldLen = (nextField - i + size) % size; // includes the attribute byte
-							if (fieldLen <= 1)
-								continue; // attribute only, no data
-
-							int dataStart = (i + 1) % size; // ALWAYS attr+1
-							int dataLen = fieldLen - 1;
-
-							// Collect only non-null characters (GA23-0059-4 null suppression)
-							ByteArrayOutputStream fieldData = new ByteArrayOutputStream();
-							int pos = dataStart;
-							for (int k = 0; k < dataLen; k++) {
-								if (!screenModel.isFieldStart(pos)) {
-									char c = screenModel.getChar(pos);
-									if (c != '\0') {
-										fieldData.write(encodeBufferCharacter(c));
-									}
-									// nulls are omitted
-								}
-								pos = (pos + 1) % size;
-							}
-
-							byte[] chars = fieldData.toByteArray();
-							if (chars.length == 0)
-								continue; // all nulls
-
-							baos.write(ORDER_SBA);
-							byte[] addr = encode3270Address(dataStart); // attr+1
-							baos.write(addr[0]);
-							baos.write(addr[1]);
-							baos.write(chars);
-							/*
-							 * int dataFirst = (i + 1) % size; // first data position int dataLast = (i +
-							 * fieldLen - 1) % size; // last data position
-							 * 
-							 * // ---- find first non-NUL ---- int start = dataFirst; int remain = fieldLen
-							 * - 1; while (remain > 0 && screenModel.getChar(start) == '\0') { start =
-							 * (start + 1) % size; remain--; } if (remain == 0) continue; // field is
-							 * entirely NUL
-							 * 
-							 * // ---- find last non-NUL ---- int end = dataLast; int len = remain; // still
-							 * counts from 'start' while (len > 0 && screenModel.getChar(end) == '\0') { end
-							 * = (end - 1 + size) % size; len--; }
-							 * 
-							 * // ---- emit SBA + data ---- // 11/13/26 debug: System.out.
-							 * printf("RM fieldStart=%d dataStart=%d dataEnd=%d len=%d nextField=%d%n", i,
-							 * start, end, len, nextField); baos.write(ORDER_SBA); byte[] addr =
-							 * encode3270Address(start); baos.write(addr[0]); baos.write(addr[1]);
-							 * 
-							 * int pos = start; for (int k = 0; k < len; k++) { if
-							 * (!screenModel.isFieldStart(pos)) { char c = screenModel.getChar(pos); if (c
-							 * == '\0') { baos.write(0x40); // embedded NUL → space } else {
-							 * baos.write(encodeBufferCharacter(c)); } } pos = (pos + 1) % size; }
-							 */
-						}
-					}
-				} else {
-					// Unformatted screen – send buffer contents with null suppression
-					int size = screenModel.getSize();
-
-					// Find first and last non-NUL so we can suppress leading/trailing nulls
-					int first = -1, last = -1;
-					for (int i = 0; i < size; i++) {
-						if (screenModel.getChar(i) != '\0') {
-							if (first < 0)
-								first = i;
-							last = i;
-						}
-					}
-
-					if (first >= 0) {
-						for (int i = first; i <= last; i++) {
-							char c = screenModel.getChar(i);
-							if (c != '\0') {
-								baos.write(encodeBufferCharacter(c));
-							}
-						}
-					}
-				}
-				/*
-				 * if (isFormatted) { // --- EXISTING LOGIC: Formatted Screen (Fields) ---
-				 * boolean extended = (currentReplyMode == ReplyMode.EXTENDED_FIELD); for (int i
-				 * = 0; i < screenSize; i++) { // IBM GA23-0059: Read Modified returns only
-				 * unprotected (input) fields. // Protected fields with MDT set are host-placed
-				 * data, not user input; // sending them causes ISPF/XEDIT screen input error
-				 * (e.g. error code 23). // Read Modified All (includeProtected=true) returns
-				 * every MDT field.
-				 * 
-				 * if (screenModel.isFieldStart(i) && (screenModel.getAttr(i) & 0x01) != 0 &&
-				 * (includeProtected || !screenModel.isProtected(i))) {
-				 * 
-				 * int fieldStart = i; int end = screenModel.findNextField(i);
-				 * 
-				 * // Find data bounds int dataStart = fieldStart + 1;
-				 * 
-				 * while (dataStart < end && screenModel.getChar(dataStart) == '\0')
-				 * dataStart++; int dataEnd = end - 1; while (dataEnd > fieldStart &&
-				 * (screenModel.getChar(dataEnd) == '\0')) // Fix: Don't trim spaces: ||
-				 * screenModel.getChar(dataEnd) == ' ')) dataEnd--;
-				 * 
-				 * if (dataStart <= dataEnd) { baos.write(ORDER_SBA); byte[] addr =
-				 * encode3270Address(dataStart); baos.write(addr[0]); baos.write(addr[1]);
-				 * 
-				 * for (int j = dataStart; j <= dataEnd; j++) { if
-				 * (!screenModel.isFieldStart(j)) { char c = screenModel.getChar(j); if (c !=
-				 * '\0') { if (c < 256 && ASCII_TO_EBCDIC[c] != 0)
-				 * baos.write(ASCII_TO_EBCDIC[c]); else baos.write(0x40); } } } } }
-				 * 
-				 * if (screenModel.isFieldStart(i) && (screenModel.getAttr(i) & 0x01) != 0 &&
-				 * (includeProtected || !screenModel.isProtected(i))) {
-				 * 
-				 * int fieldStart = i; int size = screenModel.getSize(); // 1920 int nextField =
-				 * screenModel.findNextField(i);
-				 * 
-				 * // Length of this field (circular) int fieldLen = (nextField - fieldStart +
-				 * size) % size; if (fieldLen == 0) fieldLen = size; // whole screen is one
-				 * field
-				 * 
-				 * // First data position (skip the attribute byte itself) int dataStart =
-				 * (fieldStart + 1) % size;
-				 * 
-				 * // Last data position int dataEnd = (fieldStart + fieldLen - 1) % size;
-				 * 
-				 * // Trim leading NULs int pos = dataStart; int trimmedLen = fieldLen - 1; //
-				 * already skipped attr while (trimmedLen > 0 && screenModel.getChar(pos) ==
-				 * '\0') { pos = (pos + 1) % size; trimmedLen--; } dataStart = pos;
-				 * 
-				 * // Trim trailing NULs pos = dataEnd; while (trimmedLen > 0 &&
-				 * screenModel.getChar(pos) == '\0') { pos = (pos - 1 + size) % size;
-				 * trimmedLen--; } dataEnd = pos;
-				 * 
-				 * if (trimmedLen > 0) { baos.write(ORDER_SBA); byte[] addr =
-				 * encode3270Address(dataStart); baos.write(addr[0]); baos.write(addr[1]);
-				 * 
-				 * // Emit the characters in order, handling wrap if necessary pos = dataStart;
-				 * for (int k = 0; k < trimmedLen; k++) { if (!screenModel.isFieldStart(pos)) {
-				 * char c = screenModel.getChar(pos); if (c != '\0') { if (c < 256 &&
-				 * ASCII_TO_EBCDIC[c] != 0) baos.write(ASCII_TO_EBCDIC[c]); else
-				 * baos.write(0x40); } } pos = (pos + 1) % size; } } } } } else { // --- NEW
-				 * LOGIC: Unformatted Screen (Raw Buffer) --- // If the screen was cleared (e.g.
-				 * by AID_CLEAR), there are no fields. // We must send the raw buffer contents
-				 * (excluding nulls) to satisfy hosts // like z/VM that expect data packets for
-				 * console input. for (int i = 0; i < screenSize; i++) { char c =
-				 * screenModel.getChar(i); if (c != '\0') {
-				 * baos.write(encodeBufferCharacter(c)); } } }
-				 */
-				// }
-
-			}
-			sendData(baos.toByteArray());
+			sendData(buildReadModifiedReply(aid, readModifiedAll));
 		} catch (IOException e) {
+			logger.warning("Read reply not sent: " + e.getMessage());
 		}
 		terminalPanel.repaint();
+	}
+
+	/** AIDs for which Read Modified is a short read: the AID byte alone (GA23-0059-4 p.3-12). */
+	private static boolean isShortReadAid(int aid) {
+		return aid == AID_PA1 || aid == AID_PA2 || aid == AID_PA3 || aid == AID_CLEAR || aid == AID_ATTN
+				|| aid == AID_SYSREQ;
+	}
+
+	/**
+	 * Inbound reply to Read Modified / Read Modified All:
+	 * <ul>
+	 * <li>short read (Read Modified only): the AID byte alone; Read Modified All always sends the heading and
+	 * the data (p.3-13);</li>
+	 * <li>otherwise AID, cursor address, then for every field with MDT on - SBA, attribute address + 1 (p.4-3) and
+	 * the field's data with NULs suppressed (p.3-12), even if that is nothing (the host learns the field was
+	 * cleared). Read Modified skips protected fields; Read Modified All includes them. Fields wrap around the end
+	 * of the buffer;</li>
+	 * <li>an unformatted buffer sends its non-null data from address 0 with no SBA.</li>
+	 * </ul>
+	 */
+	private byte[] buildReadModifiedReply(int aid, boolean readModifiedAll) {
+		ByteArrayOutputStream out = new ByteArrayOutputStream();
+		out.write(aid);
+		if (!readModifiedAll && isShortReadAid(aid))
+			return out.toByteArray();
+
+		byte[] cursor = encode3270Address(screenModel.getCursorPos());
+		out.write(cursor[0]);
+		out.write(cursor[1]);
+
+		int size = screenModel.getSize();
+		boolean formatted = false;
+		for (int i = 0; i < size; i++) {
+			if (screenModel.isFieldStart(i)) {
+				formatted = true;
+				break;
+			}
+		}
+		if (!formatted) {
+			for (int i = 0; i < size; i++)
+				appendBufferChar(out, i);
+			return out.toByteArray();
+		}
+
+		for (int a = 0; a < size; a++) {
+			if (!screenModel.isFieldStart(a) || (screenModel.getAttr(a) & 0x01) == 0)
+				continue; // not an attribute position, or MDT off
+			if (!readModifiedAll && screenModel.isProtected(a))
+				continue; // host-placed data, not operator input
+			int first = (a + 1) % size;
+			byte[] fa = encode3270Address(first);
+			out.write(ORDER_SBA);
+			out.write(fa[0]);
+			out.write(fa[1]);
+			int p = first;
+			for (int n = 0; n < size - 1 && !screenModel.isFieldStart(p); n++) {
+				appendBufferChar(out, p);
+				p = (p + 1) % size;
+			}
+		}
+		return out.toByteArray();
+	}
+
+	private void appendBufferChar(ByteArrayOutputStream out, int pos) {
+		char c = screenModel.getChar(pos);
+		if (c == '\0')
+			return; // null suppression
+		out.write(encodeBufferCharacter(c));
 	}
 
 	// here
@@ -2686,12 +2623,33 @@ public class TN3270Session extends JPanel implements KeyListener {
 	 * baos.write(encodeBufferCharacter(c)); } } } } } sendData(baos.toByteArray());
 	 * } catch (IOException e) { } terminalPanel.repaint(); }
 	 */
+	/**
+	 * Erase All Unprotected (GA23-0059-4 p.3-7 / PDF p.48): nulls every unprotected character location, resets MDT in
+	 * each UNPROTECTED field only, resets the AID, unlocks the keyboard, and homes the cursor to the first character of
+	 * the first unprotected field (address 0 if the whole buffer is protected).
+	 */
 	private void eraseAllUnprotected() {
 		int size = screenModel.getSize();
+		// Fields wrap, so the protection in force at address 0 comes from the LAST attribute position.
+		int lastAttr = -1;
+		for (int i = size - 1; i >= 0; i--) {
+			if (screenModel.isFieldStart(i)) {
+				lastAttr = i;
+				break;
+			}
+		}
+		boolean prot = lastAttr >= 0 && (screenModel.getAttr(lastAttr) & 0x20) != 0;
+		int firstUnprotectedData = -1;
 		for (int i = 0; i < size; i++) {
-			if (screenModel.isFieldStart(i))
-				screenModel.setAttr(i, (byte) (screenModel.getAttr(i) & ~0x01));
-			else if (!screenModel.isProtected(i)) {
+			if (screenModel.isFieldStart(i)) {
+				int attr = screenModel.getAttr(i) & 0xFF;
+				prot = (attr & 0x20) != 0;
+				if (!prot) {
+					screenModel.setAttr(i, (byte) (attr & ~0x01)); // MDT reset: unprotected fields only
+					if (firstUnprotectedData < 0)
+						firstUnprotectedData = (i + 1) % size;
+				}
+			} else if (!prot) {
 				screenModel.setChar(i, '\0');
 				// GA23-0059 §4.4: EAU clears character data AND all extended attributes,
 				// including the Character Set attribute.
@@ -2700,6 +2658,8 @@ public class TN3270Session extends JPanel implements KeyListener {
 				screenModel.setHighlight(i, (byte) 0);
 			}
 		}
+		screenModel.setCursorPos(firstUnprotectedData >= 0 ? firstUnprotectedData : 0);
+		lastAID = AID_NO_AID;
 		if (!programCheckLatched)
 			keyboardLocked = false;
 		terminalPanel.repaint();
@@ -2832,9 +2792,7 @@ public class TN3270Session extends JPanel implements KeyListener {
 					// are recognized but intentionally not processed yet.
 				}
 			} else if (sfid == 0x01) {
-				// if (sfid == 0x01) {
-				if (i + 4 < data.length)
-					sendQueryResponse();
+				handleReadPartition(data, i, length);
 			} else if (sfid == 0x03)
 				handleGddmEraseReset(data, i, length);
 			else if (sfid == 0x06) {
@@ -2859,11 +2817,72 @@ public class TN3270Session extends JPanel implements KeyListener {
 	}
 
 	/**
-	 * Handles a GDDM Erase/Reset structured field (SFID 0x03). Clears the GDDM
-	 * raster framebuffer.
+	 * Erase/Reset structured field (SFID X'03', GA23-0059-4 PDF p.108): back to implicit partition state with
+	 * partition 0 at the default size (IPZ bit 0 of the flags byte = 0) or the alternate size (IPZ = 1). The
+	 * presentation space is erased and the reply mode returns to Field. The GDDM raster frame buffer is also cleared
+	 * (this is the signal GDDM uses to start a new picture); loaded symbol sets are not.
 	 */
 	private void handleGddmEraseReset(byte[] data, int offset, int length) {
+		boolean alternate = length >= 4 && offset + 3 < data.length && (data[offset + 3] & 0x80) != 0;
+		screenModel.clearScreen();
+		if (alternate != screenModel.isAlternateSize()) {
+			int oldRows = screenModel.getRows(), oldCols = screenModel.getCols();
+			screenModel.setUseAlternateSize(alternate);
+			// A fresh ScreenModel already has the alternate dimensions while isAlternateSize() is false, so only
+			// re-layout the window when the dimensions really changed.
+			if (screenModel.getRows() != oldRows || screenModel.getCols() != oldCols) {
+				terminalPanel.updateSize();
+				SwingUtilities.invokeLater(this::snapWindow);
+			}
+		}
+		resetReplyModeToDefault();
 		gddmFrameBuffer.clear();
+	}
+
+	/**
+	 * Read Partition (SFID X'01', PDF p.57-58 and p.5-47). Query (X'02') and Query List (X'03') are answered with the
+	 * Query Reply. Read Buffer (X'F2'), Read Modified (X'F6') and Read Modified All (X'6E') are answered with AID X'88'
+	 * and an Inbound 3270DS structured field (X'80', partition id) whose data - from AID X'61' on - is what the matching
+	 * read command would send. Other types are reserved and ignored.
+	 */
+	private void handleReadPartition(byte[] data, int offset, int length) {
+		if (length < 5 || offset + 4 >= data.length)
+			return;
+		int pid = data[offset + 3] & 0xFF;
+		int type = data[offset + 4] & 0xFF;
+		byte[] body;
+		switch (type) {
+		case 0x02:
+		case 0x03:
+			sendQueryResponse();
+			return;
+		case 0xF2:
+			body = buildReadBufferReply(AID_READ_PARTITION);
+			break;
+		case 0xF6:
+			body = buildReadModifiedReply(AID_READ_PARTITION, false);
+			break;
+		case 0x6E:
+			body = buildReadModifiedReply(AID_READ_PARTITION, true);
+			break;
+		default:
+			return;
+		}
+		ByteArrayOutputStream out = new ByteArrayOutputStream();
+		int sfLength = 4 + body.length;
+		out.write(AID_STRUCTURED_FIELD);
+		out.write(sfLength >> 8);
+		out.write(sfLength & 0xFF);
+		out.write(0x80);
+		out.write(pid);
+		out.write(body, 0, body.length);
+		keyboardLocked = true;
+		updateStatusBar();
+		try {
+			sendData(out.toByteArray());
+		} catch (IOException e) {
+			logger.warning("Read Partition reply not sent: " + e.getMessage());
+		}
 	}
 
 	/**
@@ -3003,6 +3022,22 @@ public class TN3270Session extends JPanel implements KeyListener {
 		process3270Data(embedded);
 	}
 
+	/**
+	 * Attribute types named in the Set Reply Mode attribute list.  The list exists only for Character mode (X'02'): these
+	 * are the types Read Buffer may transmit with SA orders, and types not listed are never sent that way (GA23-0059-4
+	 * PDF p.53, p.154-155).  Field and Extended Field mode carry no list, and a new Set Reply Mode replaces the old one.
+	 */
+	private final boolean[] saTypeListed = new boolean[256];
+
+	private boolean isSaTypeListed(int type) {
+		return saTypeListed[type & 0xFF];
+	}
+
+	private void clearSaTypeList() {
+		for (int i = 0; i < saTypeListed.length; i++)
+			saTypeListed[i] = false;
+	}
+
 	private void handleSetReplyModeSF(byte[] sfBuf, int offset, int len) {
 		// Structure: Length(2) + SFID(1) + Partition(1) + Mode(1) + Attrs(...)
 		// offset points to Length MSB based on processWSF call logic.
@@ -3010,6 +3045,7 @@ public class TN3270Session extends JPanel implements KeyListener {
 			return;
 
 		byte mode = sfBuf[offset + 4];
+		clearSaTypeList();
 
 		switch (mode) {
 		case 0x00:
@@ -3018,9 +3054,13 @@ public class TN3270Session extends JPanel implements KeyListener {
 		case 0x01:
 			currentReplyMode = ReplyMode.EXTENDED_FIELD;
 			break;
-		case 0x02:
+		case 0x02: {
 			currentReplyMode = ReplyMode.CHARACTER;
+			int end = Math.min(offset + len, sfBuf.length);
+			for (int k = offset + 5; k < end; k++)
+				saTypeListed[sfBuf[k] & 0xFF] = true;
 			break;
+		}
 		default:
 			currentReplyMode = ReplyMode.FIELD;
 			break;
@@ -3030,6 +3070,7 @@ public class TN3270Session extends JPanel implements KeyListener {
 	private void resetReplyModeToDefault() {
 		currentReplyMode = ReplyMode.FIELD;
 		replyModeFlags = 0;
+		clearSaTypeList();
 	}
 
 	/**
@@ -3530,21 +3571,20 @@ public class TN3270Session extends JPanel implements KeyListener {
 			// (row loading) = 0x10 — the two handleLoadProgrammedSymbols decodes.
 			// DL = 7: each descriptor is SET, FLAGS, LCID, CGCSGID(4).
 			// Descriptors: base set 00 (z/VM WSFQRY flags 0x20 as "Unexpected value"),
-			// APL set 01, then loadable sets 02-07 (FLAGS 0xC0 = LOAD + TRIPLE,
-			// LCID FF = free). 2-7 are the RWS numbers seen in captures: shuttle1
-			// loads LCIDs C1-C6 into RWS 2-7, GDDM raster tiles use RWS 4, 5 and 7.
+			// APL set 01, then loadable sets 04, 05 and 07 (FLAGS 0xC0 = LOAD + TRIPLE,
+			// LCID FF = free). These are the RWS numbers GDDM raster tiles use. The shuttle
+			// replay (LCIDs C1-C6 into RWS 2-7) displays with this list, so the host does
+			// not check loads against it. Sets 2-7 (length 0x45) were advertised before; the
+			// earlier live shuttle failure was a stale build, so that list was not the cause.
 			// ---------------------------------------------------------------------
-			baos.write(new byte[] { 0x00, 0x45, // length = 13 + 8 descriptors * 7
+			baos.write(new byte[] { 0x00, 0x30, // length = 13 + 5 descriptors * 7
 					(byte) 0x81, (byte) 0x85, // Query Reply Character Sets
 					(byte) 0xB2, // flags
 					0x00, (byte) sdw, (byte) sdh, 0x50, 0x00, 0x00, 0x00, 0x07,
 					0x00, 0x00, 0x00, 0x02, (byte) 0xB9, 0x00, 0x25, // SET 00
 					0x01, 0x00, (byte) 0xF1, 0x03, (byte) 0xC3, 0x01, 0x36, // SET 01 (APL)
-					0x02, (byte) 0xC0, (byte) 0xFF, 0x00, 0x00, 0x00, 0x00, // SET 02 loadable
-					0x03, (byte) 0xC0, (byte) 0xFF, 0x00, 0x00, 0x00, 0x00, // SET 03 loadable
 					0x04, (byte) 0xC0, (byte) 0xFF, 0x00, 0x00, 0x00, 0x00, // SET 04 loadable
 					0x05, (byte) 0xC0, (byte) 0xFF, 0x00, 0x00, 0x00, 0x00, // SET 05 loadable
-					0x06, (byte) 0xC0, (byte) 0xFF, 0x00, 0x00, 0x00, 0x00, // SET 06 loadable
 					0x07, (byte) 0xC0, (byte) 0xFF, 0x00, 0x00, 0x00, 0x00 }); // SET 07 loadable
 
 			// ---------------------------------------------------------------------
