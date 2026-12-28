@@ -91,6 +91,23 @@ public class SymbolSetRegistry {
         load(setId, codePoint, GddmFrameBuffer.GLYPH_W, h, packed);
     }
 
+    public void dumpLoadedSets() {
+    for (Map.Entry<Integer, BufferedImage[]> entry : sets.entrySet()) {
+        int setId = entry.getKey();
+        BufferedImage[] glyphs = entry.getValue();
+
+        int count = 0;
+        for (BufferedImage glyph : glyphs) {
+            if (glyph != null) {
+                count++;
+            }
+        }
+
+        //System.out.printf("LSS set %02X: %d glyphs loaded%n",
+        //        setId, count);
+    }
+}
+
     /**
      * Removes all loaded glyphs for a single set.
      * Called when the Load PS CLEAR flag is set.

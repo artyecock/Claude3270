@@ -60,7 +60,7 @@ public class TerminalPanel extends JPanel implements Scrollable {
 
 	// Border color for scroll-back mode indication
 	private Color borderColor = Color.GREEN;
-	private boolean showBorder = false;  // Only show border when debug mode is active
+	private boolean showBorder = false; // Only show border when debug mode is active
 
 	// Optimization flags
 	private boolean hasBlinkingText = false;
@@ -68,72 +68,66 @@ public class TerminalPanel extends JPanel implements Scrollable {
 
 	private boolean paintingEnabled = true;
 
-	// Optional: keep fields/layout consistent across paintComponent and mouse mapping
+	// Optional: keep fields/layout consistent across paintComponent and mouse
+	// mapping
 	private static final double CELL_ASPECT = 9.0 / 15.0; // 0.6 (IBM 3279-3 9x15 pel ratio)
-	//private static final double CELL_ASPECT = 9.0 / 12.0; // 0.6 (IBM 3279-2 9x12 pel ratio)
+	// private static final double CELL_ASPECT = 9.0 / 12.0; // 0.6 (IBM 3279-2 9x12
+	// pel ratio)
 
-	private record LayoutMetrics(
-		int cellW,
-		int cellH,
-		int ascent,
-		int gridW,
-		int gridH,
-		int marginLeft,
-		int marginTop,
-		double scaleX,
-		double scaleY
-	) {}
-
-private LayoutMetrics computeLayout(int viewportW, int viewportH) {
-	int cols = Math.max(1, screenModel.getCols());
-	int rows = Math.max(1, screenModel.getRows());
-
-	int baseW = (charWidth > 0) ? charWidth : 9;
-	//int baseH = (charHeight > 0) ? charHeight : 15;
-	int baseH = (charHeight > 0) ? charHeight : 12;
-	int gridW = cols * baseW;
-	int gridH = rows * baseH;
-
-	int marginLeft = 0;
-	int marginTop = 0;
-	double scaleX = 1.0;
-	double scaleY = 1.0;
-
-	if (viewportW > 0 && viewportH > 0 && gridW > 0 && gridH > 0) {
-		boolean closeEnoughW = Math.abs(viewportW - gridW) < (baseW * 2);
-		boolean closeEnoughH = Math.abs(viewportH - gridH) < (baseH * 2);
-
-		if (closeEnoughW && closeEnoughH) {
-			// Preserve 9:15 cell proportions while filling the viewport
-			double targetRatio = (double) viewportW / viewportH;
-			double gridRatio = (double) gridW / gridH;
-			if (targetRatio >= gridRatio) {
-				scaleY = (double) viewportH / gridH;
-				scaleX = scaleY;
-				int scaledGridW = (int) Math.round(gridW * scaleX);
-				if (viewportW > scaledGridW) {
-					marginLeft = (viewportW - scaledGridW) / 2;
-				}
-			} else {
-				scaleX = (double) viewportW / gridW;
-				scaleY = scaleX;
-				int scaledGridH = (int) Math.round(gridH * scaleY);
-				if (viewportH > scaledGridH) {
-					marginTop = (viewportH - scaledGridH) / 2;
-				}
-			}
-		} else {
-			if (viewportW > gridW) {
-				marginLeft = (viewportW - gridW) / 2;
-			}
-			if (viewportH > gridH) {
-				marginTop = (viewportH - gridH) / 2;
-			}
-		}
+	private record LayoutMetrics(int cellW, int cellH, int ascent, int gridW, int gridH, int marginLeft, int marginTop,
+			double scaleX, double scaleY) {
 	}
 
-	return new LayoutMetrics(baseW, baseH, charAscent, gridW, gridH, marginLeft, marginTop, scaleX, scaleY);
-}
+	private LayoutMetrics computeLayout(int viewportW, int viewportH) {
+		int cols = Math.max(1, screenModel.getCols());
+		int rows = Math.max(1, screenModel.getRows());
+
+		int baseW = (charWidth > 0) ? charWidth : 9;
+		// int baseH = (charHeight > 0) ? charHeight : 15;
+		int baseH = (charHeight > 0) ? charHeight : 12;
+		int gridW = cols * baseW;
+		int gridH = rows * baseH;
+
+		int marginLeft = 0;
+		int marginTop = 0;
+		double scaleX = 1.0;
+		double scaleY = 1.0;
+
+		if (viewportW > 0 && viewportH > 0 && gridW > 0 && gridH > 0) {
+			boolean closeEnoughW = Math.abs(viewportW - gridW) < (baseW * 2);
+			boolean closeEnoughH = Math.abs(viewportH - gridH) < (baseH * 2);
+
+			if (closeEnoughW && closeEnoughH) {
+				// Preserve 9:15 cell proportions while filling the viewport
+				double targetRatio = (double) viewportW / viewportH;
+				double gridRatio = (double) gridW / gridH;
+				if (targetRatio >= gridRatio) {
+					scaleY = (double) viewportH / gridH;
+					scaleX = scaleY;
+					int scaledGridW = (int) Math.round(gridW * scaleX);
+					if (viewportW > scaledGridW) {
+						marginLeft = (viewportW - scaledGridW) / 2;
+					}
+				} else {
+					scaleX = (double) viewportW / gridW;
+					scaleY = scaleX;
+					int scaledGridH = (int) Math.round(gridH * scaleY);
+					if (viewportH > scaledGridH) {
+						marginTop = (viewportH - scaledGridH) / 2;
+					}
+				}
+			} else {
+				if (viewportW > gridW) {
+					marginLeft = (viewportW - gridW) / 2;
+				}
+				if (viewportH > gridH) {
+					marginTop = (viewportH - gridH) / 2;
+				}
+			}
+		}
+
+		return new LayoutMetrics(baseW, baseH, charAscent, gridW, gridH, marginLeft, marginTop, scaleX, scaleY);
+	}
 
 	public TerminalPanel(ScreenModel model) {
 		this.screenModel = model;
@@ -236,65 +230,66 @@ private LayoutMetrics computeLayout(int viewportW, int viewportH) {
 	}
 
 	public void setGraphicPictureImage(BufferedImage image) {
-    	this.graphicPictureImage = image;
-    	repaint();
-	}	
+		this.graphicPictureImage = image;
+		repaint();
+	}
 
 	public void clearGraphicPictureImage() {
-    	this.graphicPictureImage = null;
-    	repaint();
+		this.graphicPictureImage = null;
+		repaint();
 	}
 
 	// --- AUTO-FIT LOGIC ---
 	// "New" version s still broken
 	public void fitToSizeNew(int availableWidth, int availableHeight) {
-	if (availableWidth <= 0 || availableHeight <= 0 || screenModel == null)
-		return;
+		if (availableWidth <= 0 || availableHeight <= 0 || screenModel == null)
+			return;
 
-	int cols = Math.max(1, screenModel.getCols());
-	int rows = Math.max(1, screenModel.getRows());
+		int cols = Math.max(1, screenModel.getCols());
+		int rows = Math.max(1, screenModel.getRows());
 
-	// Derive 9:15 cell dimensions that fit inside the available viewport
-	/*
-	int maxCellHByHeight = availableHeight / rows;
-	int maxCellHByWidth = (int) Math.floor((availableWidth / (double) cols) / CELL_ASPECT);
-	int targetCellH = Math.max(6, Math.min(maxCellHByHeight, maxCellHByWidth));
-	int targetCellW = Math.max(1, (int) Math.round(targetCellH * CELL_ASPECT));
-	*/
-	// 9:12
-int maxCellHByHeight = availableHeight / rows;
-int maxCellHByWidth = (int) Math.floor((availableWidth / (double) cols) / CELL_ASPECT);
-int targetCellH = Math.max(6, Math.min(maxCellHByHeight, maxCellHByWidth));
-int targetCellW = Math.max(1, (int) Math.round(targetCellH * CELL_ASPECT));
+		// Derive 9:15 cell dimensions that fit inside the available viewport
+		/*
+		 * int maxCellHByHeight = availableHeight / rows; int maxCellHByWidth = (int)
+		 * Math.floor((availableWidth / (double) cols) / CELL_ASPECT); int targetCellH =
+		 * Math.max(6, Math.min(maxCellHByHeight, maxCellHByWidth)); int targetCellW =
+		 * Math.max(1, (int) Math.round(targetCellH * CELL_ASPECT));
+		 */
+		// 9:12
+		int maxCellHByHeight = availableHeight / rows;
+		int maxCellHByWidth = (int) Math.floor((availableWidth / (double) cols) / CELL_ASPECT);
+		int targetCellH = Math.max(6, Math.min(maxCellHByHeight, maxCellHByWidth));
+		int targetCellW = Math.max(1, (int) Math.round(targetCellH * CELL_ASPECT));
 
-	// Pick the largest Monospaced font whose ascent/height fits inside the 9x15 cell
-	int bestPt = 6;
-	for (int pt = Math.min(72, targetCellH); pt >= 6; pt--) {
-		Font candidate = new Font("Monospaced", Font.PLAIN, pt);
-		FontMetrics fm = getFontMetrics(candidate);
-		if (fm.getHeight() <= targetCellH && fm.charWidth('M') <= targetCellW) {
-			bestPt = pt;
-			break;
+		// Pick the largest Monospaced font whose ascent/height fits inside the 9x15
+		// cell
+		int bestPt = 6;
+		for (int pt = Math.min(72, targetCellH); pt >= 6; pt--) {
+			Font candidate = new Font("Monospaced", Font.PLAIN, pt);
+			FontMetrics fm = getFontMetrics(candidate);
+			if (fm.getHeight() <= targetCellH && fm.charWidth('M') <= targetCellW) {
+				bestPt = pt;
+				break;
+			}
+		}
+
+		Font chosen = new Font("Monospaced", Font.PLAIN, bestPt);
+		FontMetrics fm = getFontMetrics(chosen);
+
+		isUpdatingSize = true;
+		try {
+			this.terminalFont = chosen;
+			super.setFont(chosen);
+			this.charHeight = targetCellH;
+			this.charWidth = targetCellW;
+			this.charAscent = Math.min(fm.getAscent(), Math.max(1, targetCellH - Math.max(1, fm.getDescent())));
+			setPreferredSize(new Dimension(cols * charWidth, rows * charHeight));
+			revalidate();
+			repaint();
+		} finally {
+			isUpdatingSize = false;
 		}
 	}
-
-	Font chosen = new Font("Monospaced", Font.PLAIN, bestPt);
-	FontMetrics fm = getFontMetrics(chosen);
-
-	isUpdatingSize = true;
-	try {
-		this.terminalFont = chosen;
-		super.setFont(chosen);
-		this.charHeight = targetCellH;
-		this.charWidth = targetCellW;
-		this.charAscent = Math.min(fm.getAscent(), Math.max(1, targetCellH - Math.max(1, fm.getDescent())));
-		setPreferredSize(new Dimension(cols * charWidth, rows * charHeight));
-		revalidate();
-		repaint();
-	} finally {
-		isUpdatingSize = false;
-	}
-}
 
 	public void fitToSize(int availableWidth, int availableHeight) {
 		if (availableWidth <= 0 || availableHeight <= 0)
@@ -319,38 +314,39 @@ int targetCellW = Math.max(1, (int) Math.round(targetCellH * CELL_ASPECT));
 
 	// "New" version is still broken
 	public void updateSizeNew() {
-	if (isUpdatingSize || screenModel == null)
-		return;
-	isUpdatingSize = true;
-	try {
-		Font f = (terminalFont != null) ? terminalFont : getFont();
-		if (f == null)
+		if (isUpdatingSize || screenModel == null)
 			return;
-		FontMetrics fm = getFontMetrics(f);
+		isUpdatingSize = true;
+		try {
+			Font f = (terminalFont != null) ? terminalFont : getFont();
+			if (f == null)
+				return;
+			FontMetrics fm = getFontMetrics(f);
 
-		int baseH = Math.max(1, fm.getHeight());
-		int baseW = Math.max(1, (int) Math.round(baseH * CELL_ASPECT));
+			int baseH = Math.max(1, fm.getHeight());
+			int baseW = Math.max(1, (int) Math.round(baseH * CELL_ASPECT));
 
-		// If the font's advance width is wider than 9:15, step height up to keep proportions
-		int fmW = Math.max(1, fm.charWidth('M'));
-		if (fmW > baseW) {
-			baseW = fmW;
-			baseH = Math.max(baseH, (int) Math.round(baseW / CELL_ASPECT));
+			// If the font's advance width is wider than 9:15, step height up to keep
+			// proportions
+			int fmW = Math.max(1, fm.charWidth('M'));
+			if (fmW > baseW) {
+				baseW = fmW;
+				baseH = Math.max(baseH, (int) Math.round(baseW / CELL_ASPECT));
+			}
+
+			this.charWidth = baseW;
+			this.charHeight = baseH;
+			this.charAscent = Math.min(fm.getAscent(), Math.max(1, baseH - Math.max(1, fm.getDescent())));
+
+			int cols = screenModel.getCols();
+			int rows = screenModel.getRows();
+			setPreferredSize(new Dimension(cols * charWidth, rows * charHeight));
+			revalidate();
+			repaint();
+		} finally {
+			isUpdatingSize = false;
 		}
-
-		this.charWidth = baseW;
-		this.charHeight = baseH;
-		this.charAscent = Math.min(fm.getAscent(), Math.max(1, baseH - Math.max(1, fm.getDescent())));
-
-		int cols = screenModel.getCols();
-		int rows = screenModel.getRows();
-		setPreferredSize(new Dimension(cols * charWidth, rows * charHeight));
-		revalidate();
-		repaint();
-	} finally {
-		isUpdatingSize = false;
 	}
-}
 
 	public void updateSize() {
 		if (isUpdatingSize || screenModel == null)
@@ -361,9 +357,9 @@ int targetCellW = Math.max(1, (int) Math.round(targetCellH * CELL_ASPECT));
 			if (f == null)
 				return;
 			FontMetrics fm = getFontMetrics(f);
-				this.charWidth          = fm.charWidth('M');
-					this.charHeight = fm.getHeight();
-					this.charAscent = fm.getAscent();
+			this.charWidth = fm.charWidth('M');
+			this.charHeight = fm.getHeight();
+			this.charAscent = fm.getAscent();
 			int cols = screenModel.getCols();
 			int rows = screenModel.getRows();
 
@@ -377,14 +373,14 @@ int targetCellW = Math.max(1, (int) Math.round(targetCellH * CELL_ASPECT));
 	}
 
 	/**
-	 * Enable or disable the debug border.
-	 * Border only shows when debug mode is active.
+	 * Enable or disable the debug border. Border only shows when debug mode is
+	 * active.
 	 * 
 	 * @param show true to show border, false to hide
 	 */
 	public void setShowBorder(boolean show) {
-	    this.showBorder = show;
-	    repaint();
+		this.showBorder = show;
+		repaint();
 	}
 
 	/**
@@ -393,7 +389,7 @@ int targetCellW = Math.max(1, (int) Math.round(targetCellH * CELL_ASPECT));
 	 * @return true if border is shown
 	 */
 	public boolean isShowBorder() {
-	    return showBorder;
+		return showBorder;
 	}
 
 	/**
@@ -429,8 +425,8 @@ int targetCellW = Math.max(1, (int) Math.round(targetCellH * CELL_ASPECT));
 	}
 
 	public SymbolSetRegistry getSymbolSetRegistry() {
-    return symbolSetRegistry;
-}
+		return symbolSetRegistry;
+	}
 
 	/** Wires the GDDM raster framebuffer into the renderer. */
 	public void setGddmFrameBuffer(GddmFrameBuffer fb) {
@@ -448,8 +444,13 @@ int targetCellW = Math.max(1, (int) Math.round(targetCellH * CELL_ASPECT));
 			repaint(); // Force a refresh when re-enabling
 	}
 
-	public int getCellWidth()  { return charWidth > 0 ? charWidth : 8; }
-	public int getCellHeight() { return charHeight > 0 ? charHeight : 14; }
+	public int getCellWidth() {
+		return charWidth > 0 ? charWidth : 8;
+	}
+
+	public int getCellHeight() {
+		return charHeight > 0 ? charHeight : 14;
+	}
 
 	public void setHasBlinkingText(boolean hasBlink) {
 		this.hasBlinkingText = hasBlink;
@@ -520,7 +521,7 @@ int targetCellW = Math.max(1, (int) Math.round(targetCellH * CELL_ASPECT));
 	// @Override
 	protected void paintComponent(Graphics g) {
 		super.paintComponent(g);
-		
+
 		if (screenModel == null)
 			return;
 		if (!paintingEnabled)
@@ -529,7 +530,7 @@ int targetCellW = Math.max(1, (int) Math.round(targetCellH * CELL_ASPECT));
 		Graphics2D g2d = (Graphics2D) g;
 		g2d.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
 
-		LayoutMetrics layout = computeLayout(getWidth(), getHeight());     // 12/21/26
+		LayoutMetrics layout = computeLayout(getWidth(), getHeight()); // 12/21/26
 		int cols = screenModel.getCols();
 		int rows = screenModel.getRows();
 		int gridWidth = cols * charWidth;
@@ -564,13 +565,11 @@ int targetCellW = Math.max(1, (int) Math.round(targetCellH * CELL_ASPECT));
 		java.awt.geom.AffineTransform oldTransform = g2d.getTransform();
 		// New "layout" stuff is still broken
 		/*
-		if (layout.marginLeft() != 0 || layout.marginTop() != 0) {
-			g2d.translate(layout.marginLeft(), layout.marginTop());
-		}
-		if (layout.scaleX() != 1.0 || layout.scaleY() != 1.0) {
-			g2d.scale(layout.scaleX(), layout.scaleY());
-		}
-		*/
+		 * if (layout.marginLeft() != 0 || layout.marginTop() != 0) {
+		 * g2d.translate(layout.marginLeft(), layout.marginTop()); } if (layout.scaleX()
+		 * != 1.0 || layout.scaleY() != 1.0) { g2d.scale(layout.scaleX(),
+		 * layout.scaleY()); }
+		 */
 		if (scaleX != 1.0 || scaleY != 1.0) {
 			g2d.scale(scaleX, scaleY);
 		}
@@ -623,8 +622,8 @@ int targetCellW = Math.max(1, (int) Math.round(targetCellH * CELL_ASPECT));
 					isHidden = true;
 					c = ' ';
 				}
-				
-				/* 
+
+				/*
 				 * http://www-01.ibm.com/support/knowledgecenter/SSGMGV_3.1.0/com.ibm.cics.
 				 * ts31.doc/dfhp3/dfhp3at.htm%23dfhp3at
 				 * 
@@ -704,7 +703,7 @@ int targetCellW = Math.max(1, (int) Math.round(targetCellH * CELL_ASPECT));
 					} else {
 						fg = baseFg;
 					}
-					
+
 					// System.out.println("Pos: " + pos + ", Color attribute: " + charColor + ",
 					// Rendered color: " + fg + " (Base color " + baseFg +")");
 					// System.out.println(String.format("Writing char '%c' at pos=%d Color
@@ -713,8 +712,8 @@ int targetCellW = Math.max(1, (int) Math.round(targetCellH * CELL_ASPECT));
 					// Handle highlighting
 					int hl = highlight[pos] & 0xFF;
 					if (hl == 0 && fieldStart >= 0)
-						//hl = highlight[fieldStart];
-					    hl = highlight[fieldStart] & 0xFF;
+						// hl = highlight[fieldStart];
+						hl = highlight[fieldStart] & 0xFF;
 					if (hl == 0xF1 && !blinkVisible)
 						c = ' ';
 					if (hl == 0xF2)
@@ -763,7 +762,7 @@ int targetCellW = Math.max(1, (int) Math.round(targetCellH * CELL_ASPECT));
 						break;
 					default:
 						break;
-				}
+					}
 				}
 
 				if (isPosSelected(pos)) {
@@ -787,26 +786,27 @@ int targetCellW = Math.max(1, (int) Math.round(targetCellH * CELL_ASPECT));
 				// transparent parts of the GDDM overlay.
 				// Only the GDDM sets (E4/E5/E7) are skipped: the frame buffer keeps its content
 				// after an Erase Write, and other loadable sets (LSS) must still be drawn.
-				if (GddmFrameBuffer.isGddmCharset(cs & 0xFF) && gddmFrameBuffer != null && gddmFrameBuffer.hasContent()) {
+				if (GddmFrameBuffer.isGddmCharset(cs & 0xFF) && gddmFrameBuffer != null
+						&& gddmFrameBuffer.hasContent()) {
 					continue;
 				}
-	
+
 				if (!bg.equals(getBackground())) {
 					g2d.setColor(bg);
 					g2d.fillRect(x, y, charWidth, charHeight);
 				}
-	
+
 				g2d.setColor(fg);
-	
+
 				// Display vertical bars as tall lines
 				// Not for loadable-set cells: code 4F/6A there is a glyph, not a bar.
 				if ((cs == 0 || cs == CHARSET_APL) && (c == '|' || c == '\u2502' || c == '¦')) {
 					int centerX = x + (charWidth / 2);
 					int barWidth = Math.max(1, charWidth / 5);
-					g2d.fillRect(centerX - barWidth/2, y, barWidth, charHeight);
+					g2d.fillRect(centerX - barWidth / 2, y, barWidth, charHeight);
 					continue; // Skip standard string drawing
 				}
-		
+
 				// --- Loadable Symbol Set render path ---
 				// If the cell's charset is a loadable set and a glyph has been stored for
 				// this code point, blit the bitmap rather than drawing a font glyph.
@@ -817,9 +817,9 @@ int targetCellW = Math.max(1, (int) Math.round(targetCellH * CELL_ASPECT));
 					// rawCodes[] is the parallel pre-translation byte array.
 					byte[] rawCodes = screenModel.getRawCodes();
 					int codePoint = (rawCodes != null) ? (rawCodes[pos] & 0xFF) : -1;
-					java.awt.image.BufferedImage glyph =
-							(codePoint >= 0) ? symbolSetRegistry.glyph(cs, codePoint) : null;
-		
+					java.awt.image.BufferedImage glyph = (codePoint >= 0) ? symbolSetRegistry.glyph(cs, codePoint)
+							: null;
+
 					if (glyph != null) {
 						if (lssImg == null) {
 							lssGW = glyph.getWidth();
@@ -842,7 +842,7 @@ int targetCellW = Math.max(1, (int) Math.round(targetCellH * CELL_ASPECT));
 					}
 					// glyph == null: code point not loaded — fall through to font path
 				}
-	
+
 				// Draw the character. DUP and FM carry an overbar in the
 				// 3270 character presentation.
 				g2d.drawString(String.valueOf(c), x, y + charAscent);
@@ -858,60 +858,60 @@ int targetCellW = Math.max(1, (int) Math.round(targetCellH * CELL_ASPECT));
 					g2d.fillRect(x, y + charHeight - 1, charWidth, 1);
 				}
 			}
-			}
-	
-			if (lssImg != null) {
-				Object prevInterp = g2d.getRenderingHint(RenderingHints.KEY_INTERPOLATION);
-				g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-				g2d.drawImage(lssImg, marginLeft, marginTop, marginLeft + cols * charWidth,
-						marginTop + rows * charHeight, 0, 0, lssImg.getWidth(), lssImg.getHeight(), null);
-				if (prevInterp != null)
-					g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION, prevInterp);
-				else
-					g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
-							RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
-			}
+		}
 
-			// 4b. DRAW GDDM RASTER OVERLAY (over character cells, under cursor)
-				// render() produces a cols*charWidth × rows*charHeightNoLeading ARGB image.
-				// charHeightNoLeading = ascent+descent (no leading) so GLYPH_H=14 rows map 1:1
-				// at a 14pt Monospaced font where getHeight()=17 but ascent+descent=14.
-				// GDDM cells have opaque pixels; non-GDDM cells are fully transparent (alpha=0).
-				// We draw it 1:1 in logical coordinates; the g2d auto-fit scale handles final stretch.
-				if (gddmFrameBuffer != null && gddmFrameBuffer.hasContent()) {
-							byte[] rawCodes = screenModel.getRawCodes();
-							// render() produces a cols*GLYPH_W × rows*GLYPH_H image at native glyph resolution.
-							// We scale it to cols*charWidth × rows*charHeight when drawing.
-							java.awt.image.BufferedImage gddmImg =
-									gddmFrameBuffer.render(rows, cols, charsets, rawCodes, extColors);
-							int dstW = cols * charWidth;
-							int dstH = rows * charHeight;
-							// Scale the native-resolution image to screen cell dimensions with bilinear filtering.
-							Object prevInterp = g2d.getRenderingHint(RenderingHints.KEY_INTERPOLATION);
-							g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
-									RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-							g2d.drawImage(gddmImg, marginLeft, marginTop, marginLeft + dstW, marginTop + dstH,
-									0, 0, gddmImg.getWidth(), gddmImg.getHeight(), null);
-							if (prevInterp != null)
-								g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION, prevInterp);
-							else
-								g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
-										RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
-						}
+		if (lssImg != null) {
+			Object prevInterp = g2d.getRenderingHint(RenderingHints.KEY_INTERPOLATION);
+			g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+			g2d.drawImage(lssImg, marginLeft, marginTop, marginLeft + cols * charWidth, marginTop + rows * charHeight,
+					0, 0, lssImg.getWidth(), lssImg.getHeight(), null);
+			if (prevInterp != null)
+				g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION, prevInterp);
+			else
+				g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
+						RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
+		}
 
-						// Native 3179-G Graphic Picture overlay.
-BufferedImage graphicImage = graphicPictureImage;
+		// 4b. DRAW GDDM RASTER OVERLAY (over character cells, under cursor)
+		// render() produces a cols*charWidth × rows*charHeightNoLeading ARGB image.
+		// charHeightNoLeading = ascent+descent (no leading) so GLYPH_H=14 rows map 1:1
+		// at a 14pt Monospaced font where getHeight()=17 but ascent+descent=14.
+		// GDDM cells have opaque pixels; non-GDDM cells are fully transparent
+		// (alpha=0).
+		// We draw it 1:1 in logical coordinates; the g2d auto-fit scale handles final
+		// stretch.
+		if (gddmFrameBuffer != null && gddmFrameBuffer.hasContent()) {
+			byte[] rawCodes = screenModel.getRawCodes();
+			// render() produces a cols*GLYPH_W × rows*GLYPH_H image at native glyph
+			// resolution.
+			// We scale it to cols*charWidth × rows*charHeight when drawing.
+			java.awt.image.BufferedImage gddmImg = gddmFrameBuffer.render(rows, cols, charsets, rawCodes, extColors);
+			int dstW = cols * charWidth;
+			int dstH = rows * charHeight;
+			// Scale the native-resolution image to screen cell dimensions with bilinear
+			// filtering.
+			Object prevInterp = g2d.getRenderingHint(RenderingHints.KEY_INTERPOLATION);
+			g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+			g2d.drawImage(gddmImg, marginLeft, marginTop, marginLeft + dstW, marginTop + dstH, 0, 0, gddmImg.getWidth(),
+					gddmImg.getHeight(), null);
+			if (prevInterp != null)
+				g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION, prevInterp);
+			else
+				g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
+						RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
+		}
+//temp
+// TEMPORARY: Inspect loaded symbol sets.
+if (symbolSetRegistry != null) {
+    symbolSetRegistry.dumpLoadedSets();
+}
+//temp
+		// Native 3179-G Graphic Picture overlay.
+		BufferedImage graphicImage = graphicPictureImage;
 
-    g2d.drawImage(
-        graphicImage,
-        marginLeft,
-        marginTop,
-        cols * charWidth,
-        rows * charHeight,
-        null
-    );
-	
-			// 5. DRAW CURSOR & CROSSHAIR
+		g2d.drawImage(graphicImage, marginLeft, marginTop, cols * charWidth, rows * charHeight, null);
+
+		// 5. DRAW CURSOR & CROSSHAIR
 		if (!screenModel.isKeyboardLocked() && hasFocus()) {
 			int cPos = screenModel.getCursorPos();
 			if (cPos >= 0 && cPos < buffer.length) {
@@ -952,9 +952,9 @@ BufferedImage graphicImage = graphicPictureImage;
 		g2d.setTransform(oldTransform);
 
 		// === DRAW BORDER (only when debug mode is active) ===
-	    if (showBorder) {
-	    	drawBorder(g);
-	    }
+		if (showBorder) {
+			drawBorder(g);
+		}
 	}
 
 	/**
@@ -1226,33 +1226,35 @@ BufferedImage graphicImage = graphicPictureImage;
 						}
 					}
 				}
-				//temp 11/11/26
+				// temp 11/11/26
 				// Generic Field-Level Semantic Remapping
 				if (fieldStart >= 0) {
-				    int fieldColor = extColors[fieldStart] & 0xFF;
-				    byte fieldAttribute = attr[fieldStart];
+					int fieldColor = extColors[fieldStart] & 0xFF;
+					byte fieldAttribute = attr[fieldStart];
 
-				    boolean isProtected = (fieldAttribute & 0x20) != 0;
-				    boolean isHighIntensity = (fieldAttribute & 0x08) != 0;
-				    boolean isNumeric = (fieldAttribute & 0x10) != 0;
+					boolean isProtected = (fieldAttribute & 0x20) != 0;
+					boolean isHighIntensity = (fieldAttribute & 0x08) != 0;
+					boolean isNumeric = (fieldAttribute & 0x10) != 0;
 
-				    if (fieldColor == 1) { // Extended Blue (0xF1)
-				        // Generic rule: If a field is protected and flagged for high visibility/structure 
-				        // (e.g., protected + high intensity or protected + numeric UI fields),
-				        // elevate it to a legible contrast color (Yellow or White) rather than dark blue.
-				        if (isProtected && (isHighIntensity || isNumeric)) {
-				            fg = palette[6]; // Yellow (or palette[7] for White)
-				            System.out.println("TerminalPanel: Changed color to Yellow");
-				        } else {
-				            fg = palette[fieldColor];
-				            System.out.printf("TerminalPanel: Changed color to %02x (fieldColor was Blue)", fg);
-				        }
-				    } else if (fieldColor > 0 && fieldColor < palette.length) {
-				        fg = palette[fieldColor];
-				        System.out.printf("TerminalPanel: Changed color to %02x", fg);
-				    //} else {
-				       // fg = baseFg;
-				    }
+					if (fieldColor == 1) { // Extended Blue (0xF1)
+						// Generic rule: If a field is protected and flagged for high
+						// visibility/structure
+						// (e.g., protected + high intensity or protected + numeric UI fields),
+						// elevate it to a legible contrast color (Yellow or White) rather than dark
+						// blue.
+						if (isProtected && (isHighIntensity || isNumeric)) {
+							fg = palette[6]; // Yellow (or palette[7] for White)
+							System.out.println("TerminalPanel: Changed color to Yellow");
+						} else {
+							fg = palette[fieldColor];
+							System.out.printf("TerminalPanel: Changed color to %02x (fieldColor was Blue)", fg);
+						}
+					} else if (fieldColor > 0 && fieldColor < palette.length) {
+						fg = palette[fieldColor];
+						System.out.printf("TerminalPanel: Changed color to %02x", fg);
+						// } else {
+						// fg = baseFg;
+					}
 				}
 
 				g2d.setColor(fg);
@@ -1386,26 +1388,26 @@ BufferedImage graphicImage = graphicPictureImage;
 	// --- MOUSE COORDINATE MAPPING ---
 	// "New" version uses LayoutMetrics (still broken)
 	private int screenPositionFromMouseNew(int x, int y) {
-	if (screenModel == null || charWidth <= 0 || charHeight <= 0)
+		if (screenModel == null || charWidth <= 0 || charHeight <= 0)
+			return -1;
+		int cols = screenModel.getCols();
+		int rows = screenModel.getRows();
+
+		LayoutMetrics layout = computeLayout(getWidth(), getHeight());
+		double logicalX = (x - layout.marginLeft()) / layout.scaleX();
+		double logicalY = (y - layout.marginTop()) / layout.scaleY();
+
+		if (logicalX < 0 || logicalY < 0)
+			return -1;
+
+		int col = (int) (logicalX / charWidth);
+		int row = (int) (logicalY / charHeight);
+
+		if (col >= 0 && col < cols && row >= 0 && row < rows) {
+			return row * cols + col;
+		}
 		return -1;
-	int cols = screenModel.getCols();
-	int rows = screenModel.getRows();
-
-	LayoutMetrics layout = computeLayout(getWidth(), getHeight());
-	double logicalX = (x - layout.marginLeft()) / layout.scaleX();
-	double logicalY = (y - layout.marginTop()) / layout.scaleY();
-
-	if (logicalX < 0 || logicalY < 0)
-		return -1;
-
-	int col = (int) (logicalX / charWidth);
-	int row = (int) (logicalY / charHeight);
-
-	if (col >= 0 && col < cols && row >= 0 && row < rows) {
-		return row * cols + col;
 	}
-	return -1;
-}
 
 	private int screenPositionFromMouse(int x, int y) {
 		if (screenModel == null)
@@ -1490,17 +1492,33 @@ BufferedImage graphicImage = graphicPictureImage;
 		for (int i = s; i <= e; i++) {
 			char c = screenModel.getChar(i);
 			switch (c) {
-				case 0x00: case 0x0C: case 0x0D: case 0x15: case 0x19: case 0xFF:
-					sb.append(' ');
-					break;
-				case '\uE000': sb.append('\u25CF'); break;
-				case '\uE001': sb.append('*'); break;
-				case '\uE002': sb.append(';'); break;
-				case '\uE003': case '\uE004': case '\uE005':
-				case '\uE006': case '\uE007': sb.append(' '); break;
-				default:
-					sb.append(c);
-					break;
+			case 0x00:
+			case 0x0C:
+			case 0x0D:
+			case 0x15:
+			case 0x19:
+			case 0xFF:
+				sb.append(' ');
+				break;
+			case '\uE000':
+				sb.append('\u25CF');
+				break;
+			case '\uE001':
+				sb.append('*');
+				break;
+			case '\uE002':
+				sb.append(';');
+				break;
+			case '\uE003':
+			case '\uE004':
+			case '\uE005':
+			case '\uE006':
+			case '\uE007':
+				sb.append(' ');
+				break;
+			default:
+				sb.append(c);
+				break;
 			}
 			if ((i + 1) % cols == 0)
 				sb.append('\n');

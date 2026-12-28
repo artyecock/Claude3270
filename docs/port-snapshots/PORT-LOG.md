@@ -33,11 +33,14 @@ Checked with synthetic streams (see below), not with a live host.
   W   no SBA, cursor=10 -> char stored at 10
 To revert just this step: `cp docs/port-snapshots/TN3270Session.step1-before.java.txt src/com/tn3270/TN3270Session.java`
 
-### Not a port step - Character Sets Query Reply narrowed to sets 4, 5, 7  (DONE, live-tested)
+### Not a port step - Character Sets Query Reply narrowed to sets 4, 5, 7  (REVERTED: sets 02-07 restored, live-tested OK)
 `sendQueryResponse()` Character Sets reply is length 0x30 with loadable descriptors 04, 05, 07 (flags C0, LCID FF);
 before it was sets 02-07, length 0x45. Flags B2, FORM 50 and SDW/SDH are unchanged.
 This was tried because the shuttle failed live, but the cause was a stale build, not the list. Only the narrow list
 has been tested live (with and without step 1). To restore the wider list: re-add the descriptors for sets 02, 03, 06 and set the length to 0x45.
+RESTORED later at the user's request: the narrowing rested on a wrong guess (stale build), so descriptors for sets 02-07
+(PSA-PSF if numbered from 02) are advertised again, length 0x45. Harness check: reply parses, length 0x45 = 13 + 8*7.
+To narrow again: remove the 02, 03 and 06 descriptors and set the length to 0x30.
 
 ### Step 1 live result
 Step 1 confirmed working live with the shuttle replay (jars with and without step 1 both displayed it).
@@ -138,3 +141,28 @@ Checked: javac clean; harness driving the real `TN3270Session` (protected/unprot
   buffer, unformatted buffer, wrap-around field): 9 checks, all pass (data erased/kept, MDT, cursor, AID, keyboard).
 To revert just this step: `cp docs/port-snapshots/TN3270Session.step5-before.java.txt src/com/tn3270/TN3270Session.java`
 (this also discards any later steps).
+
+### Not a port step - Read Buffer lost loadable-set / GDDM glyph codes  (FIXED, live-tested OK)
+Symptom (`docs/trace.txt`, streams 294-347): the mandrill displays after #294-#334; a Read Buffer (#338) and the host's
+replay of the reply (#347) shows large gaps in the image.
+Cause: `buildReadBufferReply` encoded every data cell from its decoded character (`chars[i]` -> `ASCII_TO_EBCDIC`). For
+cells in a loadable set or GDDM set (charset not 0 and not APL) the byte is a glyph index, and many indexes (X'41'-X'4A',
+X'51'-X'59', X'62'-X'6A', ...) have no character translation, so they were sent as X'00' (X'4A' came back as X'BA').
+The Character Set Query Reply and the symbol sets were not involved; nothing clears the sets.
+Fix: for cells with a charset other than 0 and APL, send the stored raw code (`screenModel.getRawCodes()`). Every erase
+path (EUA, EAU, PT null fill, Erase Write) resets the charset to 0, so these cells always hold a live raw code.
+Checked: headless replay of the trace's inbound records (#98-#338) through the real session reproduced the trace's
+Read Buffer reply byte-for-byte (2920 bytes) and, when it was fed back as an Erase/Write Alternate, 297 of 582
+graphic cells came back wrong. With the fix, 0 of 582 differ (charset and raw code).
+To undo: remove the `cs != 0 && cs != CHARSET_APL` branch in `buildReadBufferReply`.
+
+### Not a port step - Character Sets Query Reply: single- vs triple-plane flags  (DONE, live-tested OK)
+Snapshot before: `TN3270Session.qrflags-before.java.txt`
+`sendQueryResponse()` Character Sets descriptors for sets 02, 03 and 06 changed from FLAGS C0 (LOAD + TRIPLE) to 80 (LOAD
+only); 04, 05 and 07 stay C0. Length (0x45), set list, FORM, SDW/SDH and everything else are unchanged.
+Basis: GA33-3056-0 p.6-2 (3279 with PS-2 + PS-4: three single-plane and three triple-plane stores); GA23-0059 Character Set
+Descriptors (bit 0 LOAD, bit 1 TRIPLE); the mandrill loads three colour planes into RWS 4, 5 and 7. Which of the PS-4 stores is
+the single-plane one is INFERRED from that capture (the manual does not number them).
+Checked: javac clean; built the reply with the real session for 3279-3, 3279-2 and 3278-2 before and after: 296 bytes each,
+exactly three bytes differ (C0 -> 80 at the SET 02, 03 and 06 flags), identical for all three models.
+To undo: `cp docs/port-snapshots/TN3270Session.qrflags-before.java.txt src/com/tn3270/TN3270Session.java` (also discards any later change).

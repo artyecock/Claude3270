@@ -389,10 +389,10 @@ same as the GDDM raster tile (section 1); only the LCID differs. `TN3270Session`
 | SDW / SDH | `cellFor(model)` | the real cell, for example 9x12 for a 3279-3 |
 | FORM | `50 00 00 00` | Load PS types 1 and 3 |
 | DL | 7 | descriptor length |
-| Descriptors | sets `00`, `01` (APL), `02`-`07` | `02`-`07` are loadable and triple-plane, LCID `FF` (free) |
+| Descriptors | sets `00`, `01` (APL), `02`-`07` | `02`-`07` are loadable, LCID `FF` (free). `04`, `05`, `07` are triple-plane (FLAGS `C0`); `02`, `03`, `06` are single-plane (FLAGS `80`). |
 
 Sets 2 to 7 were chosen from captures: `shuttle1` loads LCIDs `C1`-`C6` into RWS 2-7, and the mandrill
-tiles use RWS 4, 5 and 7. No document dictates the list for a particular model.
+tiles use RWS 4, 5 and 7. GA33-3056-0 (p.6-2) says a 3279 with PS-2 and PS-4 has six stores, three single-plane and three triple-plane. The mandrill loads three colour planes into RWS 4, 5 and 7, so those are the triple-plane stores and 2, 3 and 6 the single-plane ones. The manual does not number the stores, so that split is inferred from the capture.
 
 ### 10.3 Known unsupported items
 

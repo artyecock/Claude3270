@@ -57,6 +57,7 @@ import static com.tn3270.constants.ProtocolConstants.ORDER_SFE;
 import static com.tn3270.constants.ProtocolConstants.RESP_NEGATIVE;
 import static com.tn3270.constants.ProtocolConstants.RESP_POSITIVE;
 import static com.tn3270.constants.ProtocolConstants.SFID_DATA_CHAIN;
+import static com.tn3270.constants.ProtocolConstants.SFID_LPS;
 import static com.tn3270.constants.ProtocolConstants.WCC_ALARM;
 import static com.tn3270.constants.ProtocolConstants.WCC_RESET;
 import static com.tn3270.constants.ProtocolConstants.WCC_RESET_MDT;
@@ -2276,6 +2277,7 @@ public class TN3270Session extends JPanel implements KeyListener {
 			byte[] colors = screenModel.getExtendedColors();
 			byte[] highlights = screenModel.getHighlight();
 			byte[] charsets = screenModel.getCharsets();
+			byte[] rawCodes = screenModel.getRawCodes();
 
 			// Current SA state in the outgoing data stream
 			byte runningColor = 0;
@@ -2376,7 +2378,13 @@ public class TN3270Session extends JPanel implements KeyListener {
 					byte cs = charsets[i];
 
 					int controlByte = formatControlByte(ch);
-					if (controlByte >= 0) {
+					if (cs != 0 && cs != CHARSET_APL) {
+						// Loadable symbol set / GDDM raster cell: the byte is a glyph index, not a character.
+						// Many indexes (X'41'-X'4A', X'51'-X'59', ...) have no character translation and would
+						// come back as NUL, so send the code the host wrote.
+						ebcdicByte = rawCodes[i];
+
+					} else if (controlByte >= 0) {
 						ebcdicByte = (byte) controlByte;
 
 					} else if (cs == CHARSET_APL) {
@@ -2803,6 +2811,8 @@ public class TN3270Session extends JPanel implements KeyListener {
 				else
 					handleLoadProgrammedSymbols(data, i, length);
 			}
+			else if (sfid == SFID_LPS)
+    			handleLoadProgrammedSymbols(data, i, length);
 			else if (sfid == SFID_DATA_CHAIN)
 				handleDataChain(data, i, length);
 			else if (sfid == SFID_SET_REPLY_MODE)
@@ -3571,21 +3581,28 @@ public class TN3270Session extends JPanel implements KeyListener {
 			// (row loading) = 0x10 — the two handleLoadProgrammedSymbols decodes.
 			// DL = 7: each descriptor is SET, FLAGS, LCID, CGCSGID(4).
 			// Descriptors: base set 00 (z/VM WSFQRY flags 0x20 as "Unexpected value"),
-			// APL set 01, then loadable sets 04, 05 and 07 (FLAGS 0xC0 = LOAD + TRIPLE,
-			// LCID FF = free). These are the RWS numbers GDDM raster tiles use. The shuttle
-			// replay (LCIDs C1-C6 into RWS 2-7) displays with this list, so the host does
-			// not check loads against it. Sets 2-7 (length 0x45) were advertised before; the
-			// earlier live shuttle failure was a stale build, so that list was not the cause.
+			// APL set 01, then loadable sets 02-07 (LCID FF = free). Descriptor FLAGS: bit 0 LOAD,
+			// bit 1 TRIPLE. A 3279 with PS-2 + PS-4 has six stores: PS-2 gives two single-plane
+			// stores, PS-4 gives four, of which three are triple-plane (GA33-3056-0 p.6-2, GA23-0059
+			// Character Set Descriptors). The mandrill capture loads three colour planes into RWS 4,
+			// 5 and 7, so those are the triple-plane stores (FLAGS 0xC0) and 2, 3 and 6 are the
+			// single-plane ones (FLAGS 0x80).
+			// The shuttle replay loads LCIDs C1-C6 into RWS 2-7 and GDDM raster tiles use RWS 4, 5
+			// and 7. A reply with only 04, 05 and 07 (length 0x30) was tried while chasing a shuttle
+			// failure that turned out to be a stale build; it is not needed, and 02-07 is restored.
 			// ---------------------------------------------------------------------
-			baos.write(new byte[] { 0x00, 0x30, // length = 13 + 5 descriptors * 7
+			baos.write(new byte[] { 0x00, 0x45, // length = 13 + 8 descriptors * 7
 					(byte) 0x81, (byte) 0x85, // Query Reply Character Sets
 					(byte) 0xB2, // flags
 					0x00, (byte) sdw, (byte) sdh, 0x50, 0x00, 0x00, 0x00, 0x07,
 					0x00, 0x00, 0x00, 0x02, (byte) 0xB9, 0x00, 0x25, // SET 00
 					0x01, 0x00, (byte) 0xF1, 0x03, (byte) 0xC3, 0x01, 0x36, // SET 01 (APL)
-					0x04, (byte) 0xC0, (byte) 0xFF, 0x00, 0x00, 0x00, 0x00, // SET 04 loadable
-					0x05, (byte) 0xC0, (byte) 0xFF, 0x00, 0x00, 0x00, 0x00, // SET 05 loadable
-					0x07, (byte) 0xC0, (byte) 0xFF, 0x00, 0x00, 0x00, 0x00 }); // SET 07 loadable
+					0x02, (byte) 0x80, (byte) 0xFF, 0x00, 0x00, 0x00, 0x00, // SET 02 loadable, single-plane
+					0x03, (byte) 0x80, (byte) 0xFF, 0x00, 0x00, 0x00, 0x00, // SET 03 loadable, single-plane
+					0x04, (byte) 0xC0, (byte) 0xFF, 0x00, 0x00, 0x00, 0x00, // SET 04 loadable, triple-plane
+					0x05, (byte) 0xC0, (byte) 0xFF, 0x00, 0x00, 0x00, 0x00, // SET 05 loadable, triple-plane
+					0x06, (byte) 0x80, (byte) 0xFF, 0x00, 0x00, 0x00, 0x00, // SET 06 loadable, single-plane
+					0x07, (byte) 0xC0, (byte) 0xFF, 0x00, 0x00, 0x00, 0x00 }); // SET 07 loadable, triple-plane
 
 			// ---------------------------------------------------------------------
 			// Color (QCODE 0x86)

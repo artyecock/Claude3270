@@ -124,4 +124,5 @@ public class ProtocolConstants {
 	// -----------------------------------------------------------------------
 	public static final int SF_ID_SET_REPLY_MODE = 0x09;
 	public static final int SF_ID_READ_PARTITION_QUERY_LIST = 0xA1;
+	public static final int SFID_LPS = 0x0D;
 }

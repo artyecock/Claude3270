@@ -30,27 +30,19 @@ public final class GraphicPictureParser {
 		if (data == null)
 			throw new IllegalArgumentException("Null structured field");
 
-		//checkRange(data, offset, length);
-        if (offset < 0 || length < 2
-             || offset > data.length 
-             || length > data.length - offset) {
-        throw new IllegalArgumentException("Invalid input range");
-        }
+		// checkRange(data, offset, length);
+		if (offset < 0 || length < 2 || offset > data.length || length > data.length - offset) {
+			throw new IllegalArgumentException("Invalid input range");
+		}
 
 		if (length < HEADER_LENGTH)
 			throw error("Graphic Picture header truncated", offset);
 
-		//int declaredLength = u16(data, offset);
+		int declaredLength = ((data[offset] & 0xFF) << 8) | (data[offset + 1] & 0xFF);
 
-		//if (declaredLength != length)
-		//	throw error("Structured-field length mismatch", offset);
-
-        int declaredLength = ((data[offset] & 0xFF) << 8)
-                   |  (data[offset + 1] & 0xFF);
-
-        if (declaredLength != length) {
-            throw new IllegalArgumentException("Structured field length mismatch");
-        }
+		if (declaredLength != length) {
+			throw new IllegalArgumentException("Structured field length mismatch");
+		}
 
 		if (u8(data, offset + 2) != SFID_0F || u8(data, offset + 3) != SFID_GRAPHIC_PICTURE)
 			throw error("Not a Graphic Picture structured field", offset + 2);
@@ -162,7 +154,8 @@ public final class GraphicPictureParser {
 			int operandStart;
 			int operandLength;
 
-			//System.out.printf("Order: code=%02X pos=%d remaining=%d%n", code, pos, end - pos);
+			// System.out.printf("Order: code=%02X pos=%d remaining=%d%n", code, pos, end -
+			// pos);
 			switch (code) {
 			case 0x00:
 				// No Operation: one byte.
@@ -195,7 +188,7 @@ public final class GraphicPictureParser {
 			case 0x0A:
 			case 0x18:
 			case 0x19:
-            case 0x28:
+			case 0x28:
 				// Set Color, Set Line Type, Set Line Width, Set Pattern.
 				operandStart = pos + 1;
 				operandLength = 1;
@@ -243,34 +236,22 @@ public final class GraphicPictureParser {
 				operandLength = 4;
 				pos += 6;
 				break;
-			/*
-			 * case 0x33: // Set Character Cell: // 33 08 CELLX CELLY CELLXF CELLYF
-			 * requireBytes(pos, 2, end, "Truncated Set Character Cell order");
-			 * 
-			 * if (u8(data, pos + 1) != 8) { throw error(
-			 * "Invalid Set Character Cell length", pos + 1); }
-			 * 
-			 * requireBytes(pos, 10, end, "Truncated Set Character Cell operands");
-			 * 
-			 * operandStart = pos + 2; operandLength = 8; pos += 10; break;
-			 */
-            case 0x33:
-                // Set Character Cell:
-                // 33 08 CELLX CELLY CELLXF CELLYF
-                requireBytes(pos, 2, end,
-                    "Truncated Set Character Cell order");
 
-                if (u8(data, pos + 1) != 8) {
-                    throw error("Invalid Set Character Cell length", pos + 1);
-                }
+			case 0x33:
+				// Set Character Cell:
+				// 33 08 CELLX CELLY CELLXF CELLYF
+				requireBytes(pos, 2, end, "Truncated Set Character Cell order");
 
-                requireBytes(pos, 10, end,
-                    "Truncated Set Character Cell operands");
+				if (u8(data, pos + 1) != 8) {
+					throw error("Invalid Set Character Cell length", pos + 1);
+				}
 
-                operandStart = pos + 2;
-                operandLength = 8;
-                pos += 10;
-                break;
+				requireBytes(pos, 10, end, "Truncated Set Character Cell operands");
+
+				operandStart = pos + 2;
+				operandLength = 8;
+				pos += 10;
+				break;
 
 			case 0x34:
 			case 0x35:
@@ -292,12 +273,19 @@ public final class GraphicPictureParser {
 			case 0x38:
 			case 0x39:
 			case 0x3A:
-				// Set Character Set, Precision, Direction.
+				// Set Character Set, Character Precision, Character Direction:
+				// 38/39/3A 01 VALUE
 				requireBytes(pos, 2, end, "Truncated Character Attribute order");
 
-				operandStart = pos + 1;
+				if (u8(data, pos + 1) != 1) {
+					throw error("Invalid Character Attribute order length", pos + 1);
+				}
+
+				requireBytes(pos, 3, end, "Truncated Character Attribute operands");
+
+				operandStart = pos + 2;
 				operandLength = 1;
-				pos += 2;
+				pos += 3;
 				break;
 
 			case 0x3E:
@@ -460,6 +448,10 @@ public final class GraphicPictureParser {
 				int characterCurrentLength = u8(data, pos + 1);
 
 				requireBytes(pos, 2 + characterCurrentLength, end, "Character String exceeds segment boundary");
+
+				if (characterCurrentLength < 1) {
+					throw error("Invalid Character String-at-Current-Position length", pos + 1);
+				}
 
 				operandStart = pos + 2;
 				operandLength = characterCurrentLength;
