@@ -2966,6 +2966,13 @@ public class TN3270Session extends JPanel implements KeyListener {
 		if ((flags & 0x40) != 0)
 			symbolSetRegistry.clearSet(lcid);
 
+		// COLOR (byte 12 of the extended form, GA23-0059): 1 blue, 2 red, 4 green load that plane only; 0 or
+		// omitted loads all three. Other values are reserved (the device rejects the load); they are treated
+		// as 0 here so an odd host still gets its glyphs.
+		int color = 0;
+		if (extended && length > 12 && (data[offset + 7] & 0xFF) >= 6)
+			color = data[offset + 12] & 0xFF;
+
 		int lw = 0, lh = 0, pos = offset + 7;
 		if (extended) {
 			if (length < 8)
@@ -2996,13 +3003,13 @@ public class TN3270Session extends JPanel implements KeyListener {
 		if (type == 1) {
 			int h = cellFor(modelName).height;
 			while (pos + 18 <= end && code <= 0xFE) {
-				symbolSetRegistry.loadType1(lcid, code++, h, java.util.Arrays.copyOfRange(data, pos, pos + 18));
+				symbolSetRegistry.loadType1(lcid, code++, h, java.util.Arrays.copyOfRange(data, pos, pos + 18), color);
 				pos += 18;
 			}
 		} else if (type == 3 && lw > 0 && lh > 0) {
 			int glyphBytes = ((lw + 7) / 8) * lh;
 			while (pos + glyphBytes <= end && code <= 0xFE) {
-				symbolSetRegistry.load(lcid, code++, lw, lh, java.util.Arrays.copyOfRange(data, pos, pos + glyphBytes));
+				symbolSetRegistry.load(lcid, code++, lw, lh, java.util.Arrays.copyOfRange(data, pos, pos + glyphBytes), color);
 				pos += glyphBytes;
 			}
 		}

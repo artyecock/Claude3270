@@ -30,6 +30,17 @@ public class SymbolSetRegistry {
      */
     private final Map<Integer, BufferedImage[]> sets = new HashMap<>();
 
+    /**
+     * Colour planes, parallel to {@link #sets}: set ID to [blue, red, green][256].
+     * {@code sets} holds the planes ORed together (the shape drawn in any explicit colour); this holds each
+     * plane separately for a triple-plane glyph drawn in neutral (F7). A load without a COLOR field puts the
+     * same image object in all three planes (GA23-0059 Load PS COLOR; GA33-3056-0 chapter 7).
+     */
+    private final Map<Integer, BufferedImage[][]> planes = new HashMap<>();
+
+    /** Load PS COLOR field values: one plane only (GA23-0059). 0 or omitted = all three planes. */
+    public static final int COLOR_BLUE = 0x01, COLOR_RED = 0x02, COLOR_GREEN = 0x04;
+
     // ------------------------------------------------------------------
     // Write path — called by the LPS structured-field handler
     // ------------------------------------------------------------------
@@ -46,6 +57,14 @@ public class SymbolSetRegistry {
      *                  MSB first within each byte, rows top to bottom
      */
     public void load(byte setId, int codePoint, int sdw, int sdh, byte[] rows) {
+        load(setId, codePoint, sdw, sdh, rows, 0);
+    }
+
+    /**
+     * As {@link #load(byte, int, int, int, byte[])}, for a given Load PS COLOR value: 1 blue, 2 red, 4 green
+     * load that plane only; 0 (or omitted) loads all three planes. Any other value is treated as 0.
+     */
+    public void load(byte setId, int codePoint, int sdw, int sdh, byte[] rows, int color) {
         if (codePoint < 0 || codePoint > 255 || sdw <= 0 || sdh <= 0)
             return;
 
@@ -69,7 +88,38 @@ public class SymbolSetRegistry {
             }
         }
 
-        glyphs[codePoint] = img;
+        BufferedImage[][] p = planes.computeIfAbsent(key, k -> new BufferedImage[3][256]);
+        int plane = (color == COLOR_BLUE) ? 0 : (color == COLOR_RED) ? 1 : (color == COLOR_GREEN) ? 2 : -1;
+        if (plane < 0) {
+            p[0][codePoint] = img;
+            p[1][codePoint] = img;
+            p[2][codePoint] = img;
+            glyphs[codePoint] = img;
+        } else {
+            p[plane][codePoint] = img;
+            glyphs[codePoint] = orPlanes(p[0][codePoint], p[1][codePoint], p[2][codePoint]);
+        }
+    }
+
+    /** The three planes ORed into one mask image (the shape drawn when the colour is not neutral). */
+    private static BufferedImage orPlanes(BufferedImage b, BufferedImage r, BufferedImage g) {
+        BufferedImage[] pl = { b, r, g };
+        int w = 0, h = 0;
+        for (BufferedImage i : pl)
+            if (i != null) {
+                w = Math.max(w, i.getWidth());
+                h = Math.max(h, i.getHeight());
+            }
+        BufferedImage out = new BufferedImage(Math.max(1, w), Math.max(1, h), BufferedImage.TYPE_INT_ARGB);
+        for (BufferedImage i : pl) {
+            if (i == null)
+                continue;
+            for (int y = 0; y < i.getHeight(); y++)
+                for (int x = 0; x < i.getWidth(); x++)
+                    if ((i.getRGB(x, y) >>> 24) != 0)
+                        out.setRGB(x, y, 0xFFFFFFFF);
+        }
+        return out;
     }
 
     /**
@@ -81,6 +131,10 @@ public class SymbolSetRegistry {
      * @param record the 18-byte type 1 record
      */
     public void loadType1(byte setId, int codePoint, int height, byte[] record) {
+        loadType1(setId, codePoint, height, record, 0);
+    }
+
+    public void loadType1(byte setId, int codePoint, int height, byte[] record, int color) {
         int h = Math.min(height, 16);
         byte[] packed = new byte[2 * h];
         for (int r = 0; r < h; r++) {
@@ -88,7 +142,7 @@ public class SymbolSetRegistry {
             packed[2 * r]     = (byte) (bits >> 8);
             packed[2 * r + 1] = (byte) bits;
         }
-        load(setId, codePoint, GddmFrameBuffer.GLYPH_W, h, packed);
+        load(setId, codePoint, GddmFrameBuffer.GLYPH_W, h, packed, color);
     }
 
     public void dumpLoadedSets() {
@@ -116,6 +170,7 @@ public class SymbolSetRegistry {
      */
     public void clearSet(byte setId) {
         sets.remove(setId & 0xFF);
+        planes.remove(setId & 0xFF);
     }
 
     /**
@@ -124,6 +179,7 @@ public class SymbolSetRegistry {
      */
     public void clearAll() {
         sets.clear();
+        planes.clear();
     }
 
     // ------------------------------------------------------------------
@@ -144,6 +200,39 @@ public class SymbolSetRegistry {
         if (glyphs == null || codePoint < 0 || codePoint > 255)
             return null;
         return glyphs[codePoint];
+    }
+
+    /**
+     * The separate [blue, red, green] planes of a glyph, or {@code null} when the planes are the same image
+     * (a glyph loaded without a COLOR field, which looks the same in every colour) or the glyph is not loaded.
+     * An entry is {@code null} for a plane that holds no pels.
+     */
+    public BufferedImage[] planeGlyphs(byte setId, int codePoint) {
+        BufferedImage[][] p = planes.get(setId & 0xFF);
+        if (p == null || codePoint < 0 || codePoint > 255)
+            return null;
+        BufferedImage b = p[0][codePoint], r = p[1][codePoint], g = p[2][codePoint];
+        if (b == r && r == g)
+            return null;
+        return new BufferedImage[] { b, r, g };
+    }
+
+    /**
+     * Colour of one pel of a triple-plane glyph shown in neutral (F7): each lit plane contributes its own
+     * primary at full intensity and overlapping planes add (blue + green = turquoise), as in
+     * {@link GddmFrameBuffer#render}. With reverse video each plane is complemented first. Returns RGB with no
+     * alpha; 0 means no plane is lit for this pel.
+     */
+    public static int planeRgb(BufferedImage[] pl, int x, int y, boolean reverse) {
+        final int[] primary = { 0x0000FF, 0xFF0000, 0x00FF00 };
+        int rgb = 0;
+        for (int i = 0; i < 3; i++) {
+            boolean lit = pl[i] != null && x < pl[i].getWidth() && y < pl[i].getHeight()
+                    && (pl[i].getRGB(x, y) >>> 24) != 0;
+            if (lit != reverse)
+                rgb |= primary[i];
+        }
+        return rgb;
     }
 
     /**

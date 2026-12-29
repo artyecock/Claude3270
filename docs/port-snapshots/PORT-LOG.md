@@ -166,3 +166,27 @@ the single-plane one is INFERRED from that capture (the manual does not number t
 Checked: javac clean; built the reply with the real session for 3279-3, 3279-2 and 3278-2 before and after: 296 bytes each,
 exactly three bytes differ (C0 -> 80 at the SET 02, 03 and 06 flags), identical for all three models.
 To undo: `cp docs/port-snapshots/TN3270Session.qrflags-before.java.txt src/com/tn3270/TN3270Session.java` (also discards any later change).
+
+### Not a port step - Colour planes for ordinary loadable symbol sets  (DONE, baboon and shuttle confirmed unaffected live; colour-plane drawing not exercised live)
+Snapshots before: `TN3270Session.colorplanes-before`, `SymbolSetRegistry.colorplanes-before`, `TerminalPanel.colorplanes-before` (.java.txt)
+- `TN3270Session.handleLoadProgrammedSymbols`: reads the extended-form COLOR byte (offset 12, when LEXT >= 6) and passes it to
+  the registry. Reserved values are treated as 0 (all planes).
+- `SymbolSetRegistry`: keeps three planes (blue, red, green) per code point plus the ORed shape used by `glyph()`. A load with
+  COLOR 0/omitted puts the same image in all planes. `planeGlyphs()` returns planes only when they differ; `planeRgb()` gives a
+  pel's neutral colour. `clearSet`/`clearAll` clear the planes.
+- `TerminalPanel` LSS overlay: when the cell's effective colour is neutral (extColors 7, character or field) and the glyph has
+  separate planes, each pel is coloured from its planes (reverse complements them); otherwise the old path runs unchanged.
+Basis: GA23-0059 Load PS COLOR and the colour-processing rules; GA33-3056-0 chapter 7.
+Checked: javac clean. Through the real Load PS handler, the mandrill loaded under LCIDs D4/D5/D7 (not the GDDM sets) gives
+  the same colour as `GddmFrameBuffer.render` for all 570 cells / 61,560 pels, and the same ORed shape. Shuttle: 1,113 glyphs
+  identical (SHA-256) before and after, none on the plane path. Edge cases (per-plane loads, single-plane override of an
+  all-planes load, CLEAR, reserved COLOR, basic form, reverse): 16 checks pass. The panel's paint code itself was not run
+  headless (compiled and reviewed only).
+Not done: negative response / rejection for plane loads into single-plane stores (RWS 2, 3, 6).
+To undo: copy the three `colorplanes-before` snapshots back over `TN3270Session.java`, `model/SymbolSetRegistry.java` and `ui/TerminalPanel.java`.
+
+### DEFERRED - Write-time glyph capture
+A cell keeps only charset + code point and the glyph is looked up at paint time, so reloading a code point changes symbols already
+displayed. A third-party description says a real 3279 keeps the glyph a cell was written with; GA33-3056-0 and GA23-0059 do not
+say. Matters for pictures needing more than the 1,140 symbols six stores hold (host reloads a store mid-picture). Not started.
+Also recorded in GDDM-RASTER-RENDERING.md section 10.3.

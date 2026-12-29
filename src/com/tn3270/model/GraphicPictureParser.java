@@ -186,13 +186,47 @@ public final class GraphicPictureParser {
 				break;
 
 			case 0x0A:
-			case 0x18:
-			case 0x19:
 			case 0x28:
-				// Set Color, Set Line Type, Set Line Width, Set Pattern.
+				// Set Color / Set Pattern: one-byte operand.
 				operandStart = pos + 1;
 				operandLength = 1;
 				pos += 2;
+				break;
+
+			case 0x18:
+			case 0x19:
+				// Set Line Type / Set Line Width:
+				// 18/19 01 VALUE
+				requireBytes(pos, 2, end, "Truncated Line Attribute order");
+
+				if (u8(data, pos + 1) != 1) {
+					throw error("Invalid Line Attribute order length", pos + 1);
+				}
+
+				requireBytes(pos, 3, end, "Truncated Line Attribute operands");
+
+				operandStart = pos + 2;
+				operandLength = 1;
+				pos += 3;
+				break;
+
+			case 0x22:
+				// Set Arc Parameters:
+				// 22 08 P Q R S
+				// Four 16-bit axis parameters.
+				requireBytes(pos, 2, end, "Truncated Set Arc Parameters order");
+
+				int arcParameterLength = u8(data, pos + 1);
+
+				if (arcParameterLength != 8) {
+					throw error("Invalid Set Arc Parameters length", pos + 1);
+				}
+
+				requireBytes(pos, 2 + arcParameterLength, end, "Truncated Set Arc Parameters operands");
+
+				operandStart = pos + 2;
+				operandLength = arcParameterLength;
+				pos += 2 + arcParameterLength;
 				break;
 
 			case 0x26:
@@ -301,6 +335,69 @@ public final class GraphicPictureParser {
 				pos += 2;
 				break;
 
+
+case 0x37:
+    // Set Marker Cell: 37 04 WIDTH HEIGHT
+    requireBytes(pos, 2, end, "Truncated Set Marker Cell order");
+
+    if (u8(data, pos + 1) != 4) {
+        throw error("Invalid Set Marker Cell length", pos + 1);
+    }
+
+    requireBytes(pos, 6, end, "Truncated Set Marker Cell operands");
+
+    operandStart = pos + 2;
+    operandLength = 4;
+    pos += 6;
+    break;
+
+case 0x3B:
+case 0x3C:
+case 0x29:
+    // Set Marker Precision, Set Marker Set, Set Marker Symbol.
+    requireBytes(pos, 2, end, "Truncated Marker Attribute order");
+
+    operandStart = pos + 1;
+    operandLength = 1;
+    pos += 2;
+    break;
+
+case 0xC2:
+    // Marker at Given Position: C2 LEN X0 Y0 [X1 Y1 ...]
+    requireBytes(pos, 2, end, "Truncated Marker-at-Given-Position order");
+
+    int markerGivenLength = u8(data, pos + 1);
+
+    if (markerGivenLength < 4 || (markerGivenLength % 4) != 0) {
+        throw error("Invalid Marker-at-Given-Position length", pos + 1);
+    }
+
+    requireBytes(pos, 2 + markerGivenLength, end,
+            "Marker-at-Given-Position exceeds segment boundary");
+
+    operandStart = pos + 2;
+    operandLength = markerGivenLength;
+    pos += 2 + markerGivenLength;
+    break;
+
+case 0x82:
+    // Marker at Current Position: 82 LEN [X1 Y1 ...]
+    requireBytes(pos, 2, end, "Truncated Marker-at-Current-Position order");
+
+    int markerCurrentLength = u8(data, pos + 1);
+
+    if ((markerCurrentLength % 4) != 0) {
+        throw error("Invalid Marker-at-Current-Position length", pos + 1);
+    }
+
+    requireBytes(pos, 2 + markerCurrentLength, end,
+            "Marker-at-Current-Position exceeds segment boundary");
+
+    operandStart = pos + 2;
+    operandLength = markerCurrentLength;
+    pos += 2 + markerCurrentLength;
+    break;
+
 			case 0x68:
 				// Begin Area: 68 FLAGS
 				requireBytes(pos, 2, end, "Truncated Begin Area order");
@@ -336,6 +433,63 @@ public final class GraphicPictureParser {
 				pos += 2 + endAreaLength;
 				break;
 
+			case 0x87:
+				// Full Arc at Current Position:
+				// 87 02 M
+				requireBytes(pos, 2, end, "Truncated Full Arc-at-Current-Position order");
+
+				int currentArcLength = u8(data, pos + 1);
+
+				if (currentArcLength != 2) {
+					throw error("Invalid Full Arc-at-Current-Position length", pos + 1);
+				}
+
+				requireBytes(pos, 2 + currentArcLength, end, "Full Arc-at-Current-Position exceeds segment boundary");
+
+				operandStart = pos + 2;
+				operandLength = currentArcLength;
+				pos += 2 + currentArcLength;
+				break;
+
+			case 0x85:
+				// Fillet at Current Position:
+				// 85 0C X1 Y1 X2 Y2 X3 Y3
+				// Starting point comes from the current-position state.
+				requireBytes(pos, 2, end, "Truncated Fillet-at-Current-Position order");
+
+				int filletCurrentLength = u8(data, pos + 1);
+
+				if (filletCurrentLength != 0x0C) {
+					throw error("Invalid Fillet-at-Current-Position length", pos + 1);
+				}
+
+				requireBytes(pos, 2 + filletCurrentLength, end,
+						"Fillet-at-Current-Position exceeds segment boundary");
+
+				operandStart = pos + 2;
+				operandLength = filletCurrentLength;
+				pos += 2 + filletCurrentLength;
+				break;
+
+			case 0xC5:
+				// Fillet at Given Position:
+				// C5 10 X0 Y0 X1 Y1 X2 Y2 X3 Y3
+				requireBytes(pos, 2, end, "Truncated Fillet-at-Given-Position order");
+
+				int filletGivenLength = u8(data, pos + 1);
+
+				if (filletGivenLength != 0x10) {
+					throw error("Invalid Fillet-at-Given-Position length", pos + 1);
+				}
+
+				requireBytes(pos, 2 + filletGivenLength, end,
+						"Fillet-at-Given-Position exceeds segment boundary");
+
+				operandStart = pos + 2;
+				operandLength = filletGivenLength;
+				pos += 2 + filletGivenLength;
+				break;
+
 			case 0x81:
 			case 0xC1:
 				// Line at Current Position / Line at Given Position.
@@ -358,36 +512,59 @@ public final class GraphicPictureParser {
 				pos += 2 + lineLength;
 				break;
 
-			case 0xD1:
+			case 0xC7:
+				// Full Arc at Given Position:
+				// C7 06 X0 Y0 M
+				// Center X, center Y, and 8.8 multiplier.
+				requireBytes(pos, 2, end, "Truncated Full Arc order");
+
+				int fullArcLength = u8(data, pos + 1);
+
+				if (fullArcLength != 6) {
+					throw error("Invalid Full Arc length", pos + 1);
+				}
+
+				requireBytes(pos, 2 + fullArcLength, end, "Full Arc order exceeds segment boundary");
+
+				operandStart = pos + 2;
+				operandLength = fullArcLength;
+				pos += 2 + fullArcLength;
+				break;
+
+			case 0xD1: {
 				// Begin Image at Given Position:
 				// D1 0A X Y FORMAT WIDTH HEIGHT
 				requireBytes(pos, 2, end, "Truncated Begin Image order");
 
-				if (u8(data, pos + 1) != 0x0A) {
+				int imageOrderLength = u8(data, pos + 1);
+				if (imageOrderLength != 0x0A && imageOrderLength != 0x0E) {
 					throw error("Invalid Begin Image-at-Given-Position length", pos + 1);
 				}
 
-				requireBytes(pos, 12, end, "Truncated Begin Image-at-Given-Position operands");
+				requireBytes(pos, 2 + imageOrderLength, end, "Truncated Begin Image-at-Given-Position operands");
 
 				operandStart = pos + 2;
-				operandLength = 10;
-				pos += 12;
+				operandLength = imageOrderLength;
+				pos += 2 + imageOrderLength;
 				break;
+			}
 
 			case 0x91:
 				// Begin Image at Current Position:
 				// 91 06 FORMAT WIDTH HEIGHT
+				// 91 0A FORMAT WIDTH HEIGHT IMAGEWIDTH IMAGEDEPTH
 				requireBytes(pos, 2, end, "Truncated Begin Image-at-Current-Position order");
 
-				if (u8(data, pos + 1) != 0x06) {
+				int imageCurrentLength = u8(data, pos + 1);
+				if (imageCurrentLength != 0x06 && imageCurrentLength != 0x0A) {
 					throw error("Invalid Begin Image-at-Current-Position length", pos + 1);
 				}
 
-				requireBytes(pos, 8, end, "Truncated Begin Image-at-Current-Position operands");
+				requireBytes(pos, 2 + imageCurrentLength, end, "Truncated Begin Image-at-Current-Position operands");
 
 				operandStart = pos + 2;
-				operandLength = 6;
-				pos += 8;
+				operandLength = imageCurrentLength;
+				pos += 2 + imageCurrentLength;
 				break;
 
 			case 0x92:
@@ -465,7 +642,8 @@ public final class GraphicPictureParser {
 
 				int relativeGivenLength = u8(data, pos + 1);
 
-				if (relativeGivenLength < 4 || (relativeGivenLength % 2) != 0) {
+				// Four bytes for X0/Y0, plus at least one two-byte offset.
+				if (relativeGivenLength < 6 || (relativeGivenLength % 2) != 0) {
 					throw error("Invalid Relative Line-at-Given-Position length", pos + 1);
 				}
 
@@ -484,7 +662,7 @@ public final class GraphicPictureParser {
 
 				int relativeCurrentLength = u8(data, pos + 1);
 
-				if ((relativeCurrentLength % 2) != 0) {
+				if (relativeCurrentLength < 2 || (relativeCurrentLength % 2) != 0) {
 					throw error("Invalid Relative Line-at-Current-Position length", pos + 1);
 				}
 

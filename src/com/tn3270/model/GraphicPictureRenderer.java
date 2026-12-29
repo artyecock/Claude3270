@@ -13,6 +13,9 @@ import java.awt.geom.Path2D;
 import java.util.Map;
 import java.util.TreeMap;
 
+import java.awt.geom.Ellipse2D;
+import java.awt.geom.Rectangle2D;
+
 import com.tn3270.util.EBCDIC;
 
 /**
@@ -203,6 +206,75 @@ public final class GraphicPictureRenderer {
 					state.hasCurrentPosition = true;
 					break;
 
+				case 0x22:
+					// Set Arc Parameters.
+					if (operands.length != 8) {
+						throw invalidOrder(order, "Invalid Set Arc Parameters operands");
+					}
+
+					state.arcP = (short) unsignedShort(operands, 0);
+					state.arcQ = (short) unsignedShort(operands, 2);
+					state.arcR = (short) unsignedShort(operands, 4);
+					state.arcS = (short) unsignedShort(operands, 6);
+					state.arcParametersSet = true;
+					break;
+
+				case 0xC7:
+					// Full Arc at Given Position.
+					if (operands.length != 6) {
+						throw invalidOrder(order, "Invalid Full Arc-at-Given-Position operands");
+					}
+
+					renderFullArc(g, order, state, lineType, coordinate(order, 0), coordinate(order, 2),
+							unsignedShort(operands, 4));
+					break;
+
+				case 0x87:
+					// Full Arc at Current Position.
+					if (operands.length != 2) {
+						throw invalidOrder(order, "Invalid Full Arc-at-Current-Position operands");
+					}
+
+					if (!state.hasCurrentPosition) {
+						throw invalidOrder(order, "Full Arc-at-Current-Position has no current position");
+					}
+
+					renderFullArc(g, order, state, lineType, state.x, state.y, unsignedShort(operands, 0));
+					break;
+
+				case 0xC5:
+					// Fillet at Given Position.
+					// Four coordinate pairs: X0/Y0 through X3/Y3.
+					if (operands.length != 16) {
+						throw invalidOrder(order, "Invalid Fillet-at-Given-Position operands");
+					}
+
+					renderFillet(g, order, state, lineType,
+							coordinate(order, 0), coordinate(order, 2),
+							coordinate(order, 4), coordinate(order, 6),
+							coordinate(order, 8), coordinate(order, 10),
+							coordinate(order, 12), coordinate(order, 14));
+					break;
+
+				case 0x85:
+					// Fillet at Current Position.
+					// Current position is the starting point;
+					// three coordinate pairs supply the remaining points.
+					if (operands.length != 12) {
+						throw invalidOrder(order, "Invalid Fillet-at-Current-Position operands");
+					}
+
+					if (!state.hasCurrentPosition) {
+						throw invalidOrder(order, "Fillet-at-Current-Position has no current position");
+					}
+
+					renderFillet(g, order, state, lineType,
+							state.x, state.y,
+							coordinate(order, 0), coordinate(order, 2),
+							coordinate(order, 4), coordinate(order, 6),
+							coordinate(order, 8), coordinate(order, 10));
+					break;
+
 				case 0x33:
 					// Set Character Cell:
 					// CELLX, CELLY, CELLXF, CELLYF.
@@ -263,6 +335,69 @@ public final class GraphicPictureRenderer {
 					if (state.characterDirection > 0x04)
 						throw invalidOrder(order, "Reserved Character Direction value");
 					break;
+
+case 0x37:
+    if (operands.length != 4) {
+        throw invalidOrder(order, "Invalid Set Marker Cell operands");
+    }
+
+    state.markerCellWidth = coordinate(order, 0);
+    state.markerCellHeight = coordinate(order, 2);
+    break;
+
+case 0x3B:
+    if (operands.length != 1) {
+        throw invalidOrder(order, "Invalid Set Marker Precision operands");
+    }
+
+    state.markerPrecision = operands[0] & 0xFF;
+
+    if (state.markerPrecision > 0x03) {
+        throw invalidOrder(order, "Reserved Marker Precision value");
+    }
+    break;
+
+case 0x3C:
+    if (operands.length != 1) {
+        throw invalidOrder(order, "Invalid Set Marker Set operands");
+    }
+
+    state.markerSet = operands[0] & 0xFF;
+    break;
+
+case 0x29:
+    if (operands.length != 1) {
+        throw invalidOrder(order, "Invalid Set Marker Symbol operands");
+    }
+
+    state.markerSymbol = operands[0] & 0xFF;
+
+    if (state.markerSymbol > 0x0A &&
+            state.markerSymbol != 0x40 &&
+            state.markerSymbol < 0x41) {
+        throw invalidOrder(order, "Reserved Marker Symbol");
+    }
+    break;
+
+case 0xC2:
+    if (operands.length < 4 || (operands.length % 4) != 0) {
+        throw invalidOrder(order, "Invalid Marker-at-Given-Position operands");
+    }
+
+    renderMarkers(g, order, state, true);
+    break;
+
+case 0x82:
+    if (operands.length % 4 != 0) {
+        throw invalidOrder(order, "Invalid Marker-at-Current-Position operands");
+    }
+
+    if (!state.hasCurrentPosition) {
+        throw invalidOrder(order, "Marker-at-Current-Position has no current position");
+    }
+
+    renderMarkers(g, order, state, false);
+    break;
 
 				case 0x68:
 					if (state.areaActive) {
@@ -350,10 +485,18 @@ public final class GraphicPictureRenderer {
 
 				case 0xE1:
 					// Relative Line at Given Position.
+					if (operands.length < 6 || (operands.length % 2) != 0) {
+						throw invalidOrder(order, "Invalid Relative Line-at-Given-Position operands");
+					}
+
 					renderRelativeLineAtGivenPosition(g, order, state, lineType);
 					break;
 
 				case 0xA1:
+					if (operands.length < 2 || (operands.length % 2) != 0) {
+						throw invalidOrder(order, "Invalid Relative Line-at-Current-Position operands");
+					}
+
 					renderRelativeLineAtCurrentPosition(g, order, state, lineType);
 					break;
 
@@ -396,14 +539,14 @@ public final class GraphicPictureRenderer {
 				throw e;
 			}
 		}
-		/*
-		 * default: throw invalidOrder(order,
-		 * String.format("Renderer does not support order 0x%02X", code)); } }
-		 */
-		/*
-		 * if (state.areaActive) { throw new
-		 * IllegalArgumentException("Graphic Picture segment ended inside an area"); }
-		 */
+
+		if (state.imageActive) {
+
+			stats.recordProblem("Segment ended while an image was still active");
+
+			throw new IllegalArgumentException("Graphic Picture segment ended before End Image order");
+		}
+
 		if (state.areaActive) {
 
 			stats.recordProblem("Segment ended while an area was still active");
@@ -459,6 +602,320 @@ public final class GraphicPictureRenderer {
 			return new BasicStroke(width);
 
 		return new BasicStroke(width, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER, 10.0f, dash, 0.0f);
+	}
+
+
+private static void renderMarkers(
+        Graphics2D g,
+        GraphicPictureParser.Order order,
+        RenderState state,
+        boolean givenPosition) {
+
+    byte[] operands = order.getOperands();
+
+    int x;
+    int y;
+    int offset;
+
+    if (givenPosition) {
+        if (operands.length < 4 || operands.length % 4 != 0) {
+            throw invalidOrder(order, "Invalid Marker-at-Given-Position operands");
+        }
+
+        x = coordinate(order, 0);
+        y = coordinate(order, 2);
+        offset = 4;
+    } else {
+        if (operands.length % 4 != 0) {
+            throw invalidOrder(order, "Invalid Marker-at-Current-Position operands");
+        }
+
+        x = state.x;
+        y = state.y;
+        offset = 0;
+    }
+
+    // The first marker is at the supplied position or current position.
+    drawMarker(g, order, state, x, y);
+
+    // Remaining coordinate pairs specify additional markers.
+    while (offset < operands.length) {
+        x = coordinate(order, offset);
+        y = coordinate(order, offset + 2);
+
+        drawMarker(g, order, state, x, y);
+
+        offset += 4;
+    }
+
+    // The last marker position becomes the current position.
+    state.x = x;
+    state.y = y;
+    state.hasCurrentPosition = true;
+}
+
+private static void drawMarker(
+        Graphics2D g,
+        GraphicPictureParser.Order order,
+        RenderState state,
+        int x,
+        int y) {
+
+    if (state.color == null || state.markerSymbol == 0x40) {
+        return;
+    }
+
+    int width = state.markerCellWidth;
+    int height = state.markerCellHeight;
+
+    // Provisional fallback until the hardware default cell is established.
+    if (width <= 0) width = 8;
+    if (height <= 0) height = 8;
+
+    int[] screen = transformCoordinate(x, y);
+
+    Graphics2D mg = (Graphics2D) g.create();
+
+    try {
+        mg.translate(screen[0], screen[1]);
+        mg.setColor(state.color);
+        //mg.setStroke(new BasicStroke(
+        //        Math.max(1.0f, state.lineWidth),
+        //        BasicStroke.CAP_ROUND,
+        //        BasicStroke.JOIN_ROUND));
+		float markerStroke = Math.max(
+        		1.0f,
+        		Math.min(width, height) / 12.0f);
+
+		mg.setStroke(new BasicStroke(
+        		markerStroke,
+        		BasicStroke.CAP_ROUND,
+        		BasicStroke.JOIN_ROUND));
+
+        //double hw = width / 2.0;
+        //double hh = height / 2.0;
+		//double inset = 1.0;
+		double inset = markerStroke / 2.0 + 0.25;
+
+		double hw = Math.max(0.5, width / 2.0 - inset);
+		double hh = Math.max(0.5, height / 2.0 - inset);
+		double markerWidth = hw * 2.0;
+		double markerHeight = hh * 2.0;
+
+        Path2D.Double path = new Path2D.Double();
+
+        switch (state.markerSymbol) {
+
+        case 0x00:
+        case 0x01:
+            // Drawing default / Cross.
+            path.moveTo(-hw, -hh);
+            path.lineTo(hw, hh);
+            path.moveTo(-hw, hh);
+            path.lineTo(hw, -hh);
+            mg.draw(path);
+            break;
+
+        case 0x02:
+            // Plus sign.
+            path.moveTo(-hw, 0);
+            path.lineTo(hw, 0);
+            path.moveTo(0, -hh);
+            path.lineTo(0, hh);
+            mg.draw(path);
+            break;
+
+        case 0x03:
+            // Hollow diamond.
+            path.moveTo(0, -hh);
+            path.lineTo(hw, 0);
+            path.lineTo(0, hh);
+            path.lineTo(-hw, 0);
+            path.closePath();
+            mg.draw(path);
+            break;
+
+        case 0x04:
+            // Hollow square.
+            //mg.draw(new Rectangle2D.Double(-hw, -hh, width, height));
+			mg.draw(new Rectangle2D.Double(-hw, -hh, markerWidth, markerHeight));
+            break;
+
+        case 0x05:
+            // Six-point star.
+            drawMarkerStar(path, hw, hh, 6);
+            mg.draw(path);
+            break;
+
+        case 0x06:
+            // Eight-point star.
+            drawMarkerStar(path, hw, hh, 8);
+            mg.draw(path);
+            break;
+
+        case 0x07:
+            // Shaded diamond.
+            path.moveTo(0, -hh);
+            path.lineTo(hw, 0);
+            path.lineTo(0, hh);
+            path.lineTo(-hw, 0);
+            path.closePath();
+            mg.fill(path);
+            break;
+
+        case 0x08:
+            // Shaded square.
+            //mg.fill(new Rectangle2D.Double(-hw, -hh, width, height));
+			mg.fill(new Rectangle2D.Double(-hw, -hh, markerWidth, markerHeight));
+            break;
+
+        case 0x09:
+            // Dot.
+            double dotSize = Math.max(2.0, Math.min(width, height) / 5.0);
+            mg.fill(new Ellipse2D.Double(
+                    -dotSize / 2.0, -dotSize / 2.0,
+                    dotSize, dotSize));
+            break;
+
+        case 0x0A:
+            // Small circle.
+            double diameter = Math.min(width, height) / 2.0;
+            mg.draw(new Ellipse2D.Double(
+                    -diameter / 2.0, -diameter / 2.0,
+                    diameter, diameter));
+            break;
+
+        default:
+            throw invalidOrder(order,
+                    String.format("Unsupported marker symbol 0x%02X",
+                            state.markerSymbol));
+        }
+
+    } finally {
+        mg.dispose();
+    }
+}
+
+private static void drawMarkerStar(
+        Path2D.Double path,
+        double halfWidth,
+        double halfHeight,
+        int points) {
+
+    int vertices = points * 2;
+
+    for (int i = 0; i < vertices; i++) {
+        double angle = -Math.PI / 2.0
+                + (Math.PI * i / points);
+
+        double radius = (i % 2 == 0) ? 1.0 : 0.35;
+
+        double px = Math.cos(angle) * halfWidth * radius;
+        double py = Math.sin(angle) * halfHeight * radius;
+
+        if (i == 0) {
+            path.moveTo(px, py);
+        } else {
+            path.lineTo(px, py);
+        }
+    }
+
+    path.closePath();
+}
+
+		private static void renderFillet(Graphics2D g, GraphicPictureParser.Order order,
+			RenderState state, int lineType,
+			int x0, int y0, int x1, int y1,
+			int x2, int y2, int x3, int y3) {
+
+		if (state.areaActive) {
+			throw invalidOrder(order, "Fillet inside Begin Area is not yet supported");
+		}
+
+		BasicStroke stroke = createLineStroke(state.lineWidth, lineType);
+
+		if (stroke != null && state.color != null) {
+			Path2D.Double path = new Path2D.Double();
+/*
+			path.moveTo(
+					transformCoordinate(x0, y0)[0],
+					transformCoordinate(x0, y0)[1]);
+					*/
+			path.moveTo(x0, HEIGHT - 1.0 - y0);
+
+			// First quarter-ellipse: P0, P1, midpoint(P1,P2).
+			double midX = (x1 + x2) / 2.0;
+			double midY = (y1 + y2) / 2.0;
+
+			appendFilletArc(path, x0, y0, x1, y1, midX, midY);
+
+			// Second quarter-ellipse: midpoint(P1,P2), P2, P3.
+			appendFilletArc(path, midX, midY, x2, y2, x3, y3);
+
+			g.setColor(state.color);
+			g.setStroke(stroke);
+			g.draw(path);
+		}
+
+		// The final point becomes the current position.
+		state.x = x3;
+		state.y = y3;
+		state.hasCurrentPosition = true;
+	}
+
+private static void appendFilletArc(Path2D.Double path,
+        double ax, double ay,
+        double bx, double by,
+        double cx, double cy) {
+
+    double ux = bx - ax;
+    double uy = by - ay;
+    double vx = cx - bx;
+    double vy = cy - by;
+
+    final int steps = 128;
+
+    for (int i = 1; i <= steps; i++) {
+        double angle = (Math.PI / 2.0) * i / steps;
+
+        double sin = Math.sin(angle);
+        double oneMinusCos = 1.0 - Math.cos(angle);
+
+        double x = ax + ux * sin + vx * oneMinusCos;
+        double y = ay + uy * sin + vy * oneMinusCos;
+
+        // Preserve fractional coordinates through the path.
+        path.lineTo(x, HEIGHT - 1.0 - y);
+    }
+}
+
+	private static void appendFilletArcOld(Path2D.Double path,
+			double ax, double ay,
+			double bx, double by,
+			double cx, double cy) {
+
+		double px = bx - ax;
+		double py = by - ay;
+		double qx = cx - bx;
+		double qy = cy - by;
+
+		final int steps = 32;
+
+		for (int i = 1; i <= steps; i++) {
+			double angle = (Math.PI / 2.0) * i / steps;
+
+			double sin = Math.sin(angle);
+			double oneMinusCos = 1.0 - Math.cos(angle);
+
+			double x = ax + px * sin + qx * oneMinusCos;
+			double y = ay + py * sin + qy * oneMinusCos;
+
+			int[] point = transformCoordinate(
+					(int) Math.round(x),
+					(int) Math.round(y));
+
+			path.lineTo(point[0], point[1]);
+		}
 	}
 
 	private static void renderRelativeLineAtGivenPosition(Graphics2D g, GraphicPictureParser.Order order,
@@ -582,6 +1039,60 @@ public final class GraphicPictureRenderer {
 		state.y = y;
 	}
 
+	private static void renderFullArc(Graphics2D g, GraphicPictureParser.Order order, RenderState state, int lineType,
+			int centerX, int centerY, int multiplier) {
+
+		if (!state.arcParametersSet) {
+			throw invalidOrder(order, "Full Arc issued before Set Arc Parameters");
+		}
+
+		if (multiplier == 0) {
+			throw invalidOrder(order, "Full Arc has a zero multiplier");
+		}
+
+		BasicStroke stroke = createLineStroke(state.lineWidth, lineType);
+
+		if (stroke == null || state.color == null) {
+			return;
+		}
+
+		// M is an unsigned 8.8 fixed-point multiplier.
+		double scale = multiplier / 256.0;
+
+		// Major-axis vector: (P, S).
+		// Minor-axis vector: (R, Q).
+		double majorX = state.arcP * scale;
+		double majorY = state.arcS * scale;
+		double minorX = state.arcR * scale;
+		double minorY = state.arcQ * scale;
+
+		Path2D.Double path = new Path2D.Double();
+
+		final int steps = 128;
+
+		for (int i = 0; i <= steps; i++) {
+			double angle = 2.0 * Math.PI * i / steps;
+
+			double x = centerX + majorX * Math.cos(angle) + minorX * Math.sin(angle);
+
+			double y = centerY + majorY * Math.cos(angle) + minorY * Math.sin(angle);
+
+			int[] point = transformCoordinate((int) Math.round(x), (int) Math.round(y));
+
+			if (i == 0) {
+				path.moveTo(point[0], point[1]);
+			} else {
+				path.lineTo(point[0], point[1]);
+			}
+		}
+
+		path.closePath();
+
+		g.setColor(state.color);
+		g.setStroke(stroke);
+		g.draw(path);
+	}
+
 	private static void renderCharacterString(Graphics2D g, GraphicPictureParser.Order order, RenderState state,
 			SymbolSetRegistry symbolSetRegistry, boolean atGivenPosition) {
 
@@ -629,11 +1140,6 @@ public final class GraphicPictureRenderer {
 		}
 
 		// The 3179-G supports only the four cardinal character angles.
-		// if (state.characterAngleX != 0
-		// && state.characterAngleY != 0) {
-		// throw invalidOrder(order,
-		// "Character angle with nonzero X and Y is unsupported");
-		// }
 		if (state.characterAngleX == 0 && state.characterAngleY == 0) {
 			throw invalidOrder(order, "Character angle vector must be nonzero");
 		}
@@ -646,12 +1152,6 @@ public final class GraphicPictureRenderer {
 		double advanceX;
 		double advanceY;
 
-//if (state.characterPrecision == 0x01) {
-
-		// Device-specific string precision:
-		// Advance along the Character Angle baseline.
-//    advanceX = Math.cos(characterAngle) * cellAdvance;
-//    advanceY = Math.sin(characterAngle) * cellAdvance;
 		if (state.characterPrecision == 0x01) {
 			switch (state.characterDirection) {
 			case 0x00:
@@ -679,7 +1179,6 @@ public final class GraphicPictureRenderer {
 				throw invalidOrder(order, "Unsupported character direction");
 			}
 		} else {
-
 			// Device-specific character precision:
 			// Retain cardinal advancement directions.
 			switch (state.characterDirection) {
@@ -726,40 +1225,17 @@ public final class GraphicPictureRenderer {
 			}
 		}
 
-		/*
-		 * double advanceX; double advanceY;
-		 * 
-		 * switch (state.characterDirection) { case 0x00: case 0x01: advanceX =
-		 * baselineX * cellAdvance; advanceY = baselineY * cellAdvance; break;
-		 * 
-		 * case 0x02: advanceX = -baselineY * cellAdvanceY; advanceY = baselineX *
-		 * cellAdvanceY; break;
-		 * 
-		 * case 0x03: advanceX = -baselineX * cellAdvance; advanceY = -baselineY *
-		 * cellAdvance; break;
-		 * 
-		 * case 0x04: advanceX = baselineY * cellAdvanceY; advanceY = -baselineX *
-		 * cellAdvanceY; break;
-		 * 
-		 * default: throw invalidOrder(order, "Unsupported character direction"); }
-		 */
 		for (int i = offset; i < operands.length; i++) {
 			int codePoint = operands[i] & 0xFF;
 			int drawX = (int) Math.round(x);
 			int drawY = (int) Math.round(y);
-			/*
-			 * int nativeX = (int) Math.round(x); int nativeY = (int) Math.round(y);
-			 * 
-			 * int[] point = transformCoordinate(nativeX, nativeY);
-			 * 
-			 * int drawX = point[0]; int drawY = point[1];
-			 */
+
 			// Convert the GOCA baseline position to screen coordinates.
 			int[] screenPosition = transformCoordinate(drawX, drawY);
 
 			drawX = screenPosition[0];
 			drawY = screenPosition[1];
-			// new
+
 			Graphics2D characterGraphics = (Graphics2D) g.create();
 
 			try {
@@ -804,147 +1280,10 @@ public final class GraphicPictureRenderer {
 			} finally {
 				characterGraphics.dispose();
 			}
-			// new
-			/*
-			 * Graphics2D characterGraphics = (Graphics2D) g.create();
-			 * 
-			 * try { // Shear double shear = (double) state.characterShearX /
-			 * state.characterShearY; characterGraphics.shear(-shear, 0.0);
-			 * 
-			 * // Screen Y increases downward, so invert the GOCA angle. if (characterAngle
-			 * != 0.0) { characterGraphics.rotate(-characterAngle, drawX, drawY); } /* if
-			 * (state.characterSet == 0xF0) { char character =
-			 * EBCDIC.EBCDIC_TO_ASCII[codePoint];
-			 * 
-			 * if (character != '\0' && state.color != null) {
-			 * characterGraphics.setColor(state.color); characterGraphics.drawString(
-			 * String.valueOf(character), drawX, drawY); }
-			 */
-			/*
-			 * if (state.characterSet == 0xF0) { char character =
-			 * EBCDIC.EBCDIC_TO_ASCII[codePoint];
-			 * 
-			 * if (character != '\0' && state.color != null) {
-			 * characterGraphics.setColor(state.color);
-			 * 
-			 * // GOCA position is treated as the top of the character cell. // Java
-			 * drawString() requires the baseline instead. int baseline = drawY +
-			 * characterGraphics.getFontMetrics().getAscent();
-			 * 
-			 * characterGraphics.drawString( String.valueOf(character), drawX, baseline); }
-			 */
-			/*
-			 * if (state.characterSet == 0xF0) { char character =
-			 * EBCDIC.EBCDIC_TO_ASCII[codePoint];
-			 * 
-			 * if (character != '\0' && state.color != null) {
-			 * characterGraphics.setColor(state.color);
-			 * 
-			 * // int baseline = drawY + characterGraphics.getFontMetrics().getAscent() + 2;
-			 * // // Arbitrary adjustment
-			 * 
-			 * // characterGraphics.drawString( // String.valueOf(character), drawX,
-			 * baseline); int baseline = drawY +
-			 * characterGraphics.getFontMetrics().getAscent() + 2;
-			 * 
-			 * characterGraphics.setFont(new java.awt.Font(java.awt.Font.MONOSPACED,
-			 * java.awt.Font.PLAIN, 12));
-			 * 
-			 * java.awt.FontMetrics metrics = characterGraphics.getFontMetrics();
-			 * 
-			 * java.awt.geom.Rectangle2D bounds =
-			 * metrics.getStringBounds(String.valueOf(character), characterGraphics);
-			 * 
-			 * double glyphWidth = bounds.getWidth();
-			 * 
-			 * if (glyphWidth > 0) { Graphics2D glyphGraphics = (Graphics2D)
-			 * characterGraphics.create();
-			 * 
-			 * try { // glyphGraphics.translate(drawX, 0); // glyphGraphics.scale( //
-			 * Math.min(1.0, (double) cellAdvance / glyphWidth), 1.0);
-			 * 
-			 * System.out.printf( "GOCA char=%c x=%d cellAdvance=%d " +
-			 * "stringWidth=%d visualBounds=%s%n", character, drawX, cellAdvance,
-			 * metrics.stringWidth(String.valueOf(character)),
-			 * metrics.getStringBounds(String.valueOf(character), characterGraphics));
-			 * 
-			 * glyphGraphics.drawString(String.valueOf(character), 0, baseline); } finally {
-			 * glyphGraphics.dispose(); } } }
-			 */
-			/*
-			 * if (state.characterSet == 0xF0) { char character =
-			 * EBCDIC.EBCDIC_TO_ASCII[codePoint];
-			 * 
-			 * if (character != '\0' && state.color != null) {
-			 * characterGraphics.setColor(state.color);
-			 * 
-			 * characterGraphics.setFont( new java.awt.Font( java.awt.Font.MONOSPACED,
-			 * java.awt.Font.PLAIN, 12));
-			 * 
-			 * java.awt.FontMetrics metrics = characterGraphics.getFontMetrics();
-			 * 
-			 * int baseline = drawY + metrics.getAscent() + 2;
-			 * 
-			 * System.out.printf( "GOCA char=%c x=%d cellAdvance=%d stringWidth=%d%n",
-			 * character, drawX, cellAdvance,
-			 * metrics.stringWidth(String.valueOf(character)));
-			 * 
-			 * characterGraphics.drawString( String.valueOf(character), drawX, baseline); }
-			 * } else if (state.characterSet >= 0x40 && state.characterSet <= 0xEF) {
-			 * 
-			 * BufferedImage glyph = null;
-			 * 
-			 * if (symbolSetRegistry != null) { glyph = symbolSetRegistry.glyph((byte)
-			 * state.characterSet, codePoint); }
-			 * 
-			 * if (glyph != null && state.color != null) {
-			 * characterGraphics.drawImage(glyph, drawX, drawY, null); } }
-			 * 
-			 * } finally { characterGraphics.dispose(); }
-			 */
+
 			// Advance in GOCA coordinates, not screen coordinates.
 			x += advanceX;
 			y += advanceY;
-			/*
-			 * int drawX = (int) Math.round(x); int drawY = (int) Math.round(y);
-			 * 
-			 * Graphics2D characterGraphics = (Graphics2D) g.create();
-			 * 
-			 * try { if (characterAngle != 0.0) { characterGraphics.rotate( characterAngle,
-			 * drawX, drawY); }
-			 * 
-			 * if (state.characterSet == 0xF0) { char character =
-			 * EBCDIC.EBCDIC_TO_ASCII[codePoint];
-			 * 
-			 * if (character != '\0' && state.color != null) {
-			 * characterGraphics.setColor(state.color); characterGraphics.drawString(
-			 * String.valueOf(character), drawX, drawY); }
-			 * 
-			 * } else if (state.characterSet >= 0x40 && state.characterSet <= 0xEF) {
-			 * 
-			 * BufferedImage glyph = null;
-			 * 
-			 * if (symbolSetRegistry != null) { glyph = symbolSetRegistry.glyph( (byte)
-			 * state.characterSet, codePoint); }
-			 * 
-			 * if (glyph != null && state.color != null) { characterGraphics.drawImage(
-			 * glyph, drawX, drawY, null); } }
-			 * 
-			 * } finally { characterGraphics.dispose(); }
-			 * 
-			 * // Advance independently of character rotation. /* switch
-			 * (state.characterDirection) { case 0x00: case 0x01: x += cellAdvance; break;
-			 * 
-			 * case 0x02: y += cellAdvanceY; break;
-			 * 
-			 * case 0x03: x -= cellAdvance; break;
-			 * 
-			 * case 0x04: y -= cellAdvanceY; break;
-			 * 
-			 * default: throw invalidOrder(order, "Unsupported character direction"); }
-			 * 
-			 * x += advanceX; y += advanceY;
-			 */
 		}
 
 		state.x = (int) Math.round(x);
@@ -988,7 +1327,7 @@ public final class GraphicPictureRenderer {
 
 		byte[] operands = order.getOperands();
 
-		if (operands.length != 10) {
+		if (operands.length != 10 && operands.length != 14) {
 			throw invalidOrder(order, "Invalid Begin Image operands");
 		}
 
@@ -999,6 +1338,11 @@ public final class GraphicPictureRenderer {
 		int height = unsignedShort(operands, 8);
 
 		beginImage(order, state, x, y, format, width, height);
+
+		if (operands.length == 14) {
+			state.imageDisplayWidth = unsignedShort(operands, 10);
+			state.imageDisplayHeight = unsignedShort(operands, 12);
+		}
 	}
 
 	private static void beginImageAtCurrentPosition(GraphicPictureParser.Order order, RenderState state) {
@@ -1051,6 +1395,12 @@ public final class GraphicPictureRenderer {
 		state.imageY = y;
 		state.imageWidth = width;
 		state.imageHeight = height;
+
+		// Default display dimensions to the source bitmap dimensions.
+		// Optional IMAGEWIDTH and IMAGEDEPTH will override these.
+		state.imageDisplayWidth = width;
+		state.imageDisplayHeight = height;
+
 		state.imageRows = 0;
 		state.imagePixels = new int[(int) pixelCount];
 		state.imageActive = true;
@@ -1106,7 +1456,10 @@ public final class GraphicPictureRenderer {
 
 		image.setRGB(0, 0, state.imageWidth, state.imageHeight, state.imagePixels, 0, state.imageWidth);
 
-		g.drawImage(image, state.imageX, state.imageY, null);
+		int screenX = state.imageX;
+		int screenY = HEIGHT - state.imageY - state.imageDisplayHeight;
+
+		g.drawImage(image, screenX, screenY, state.imageDisplayWidth, state.imageDisplayHeight, null);
 
 		state.imageActive = false;
 		state.imagePixels = null;
@@ -1383,5 +1736,22 @@ public final class GraphicPictureRenderer {
 		int characterDirection = 0x00;
 		int patternSymbol = 0x0F;
 		Path2D.Double areaPath;
+
+		int imageDisplayWidth;
+		int imageDisplayHeight;
+
+		// Full Arc parameters, established by Set Arc Parameters (22).
+		int arcP;
+		int arcQ;
+		int arcR;
+		int arcS;
+		boolean arcParametersSet;
+
+		// Marker attributes.
+		int markerCellWidth;
+		int markerCellHeight;
+		int markerPrecision;
+		int markerSet;
+		int markerSymbol;
 	}
 }

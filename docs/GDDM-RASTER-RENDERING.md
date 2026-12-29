@@ -400,7 +400,8 @@ None of these has been exercised by a capture, so none is tested.
 
 | Item | What happens now |
 |------|------------------|
-| **Colour planes** | The tile header's COLOR field (1 = blue, 2 = red, 4 = green) is ignored for ordinary sets. A host that loads the three planes of one set separately has each plane overwrite the last, and glyphs draw in one foreground colour. `GddmFrameBuffer` already keeps three planes and could be used as a model. |
+| **Single-plane stores and COLOR** | A Load PS that names one plane (COLOR 1, 2 or 4) into a single-plane store (RWS 2, 3, 6) should be rejected with a negative response (GA23-0059). It is accepted, and a reserved COLOR value (not 0, 1, 2, 4) is treated as 0 (all planes). |
+| **Glyphs are looked up when painted** | A cell stores only its charset and code point. If a host reloads a code point that is already displayed, those cells change to the new glyph. GA33 and GA23-0059 do not say what a real device does; a third-party description says displayed symbols keep the glyph they were written with. **Deferred:** capture the glyph (or a version of it) with the cell at write time. This matters for pictures needing more than the 1,140 symbols six stores can hold. |
 | **RWS to LCID mapping** | The registry is keyed by LCID only. The RWS number is not recorded, so reassigning an RWS slot to a new LCID leaves the old LCID's glyphs loaded. MULTID is ignored. |
 | **Format types 2, 4, 5, 6, 8** | Ignored silently, with no log and no negative response. The Query Reply FORM field does not advertise them. GA23-0059 expects a negative response with sense X'1001' or X'1005'; the emulator sends none. |
 | **Glyph smaller than the slot** | GA23-0059 places a smaller LW x LH at the top left of the slot and clears the rest. This is not done; the glyph is simply drawn at its own size. |
@@ -409,11 +410,22 @@ None of these has been exercised by a capture, so none is tested.
 | **2-byte character sets** | CH2 and the SUBSN fields are not supported. |
 | **Cell aspect** | The panel's font-derived cell (for example 8x17) is not the 9x12 device cell, so the stretched LSS image can have a slightly different aspect from the real device. |
 
-### 10.4 Verification status
+### 10.4 Colour planes
+
+A Load PS to an ordinary loadable set honours the COLOR field (extended form, byte 12): 1 loads the blue plane, 2 the red, 4 the green; 0 or omitted loads all three (GA23-0059 Load PS; GA33-3056-0 chapter 7). `SymbolSetRegistry` keeps the three planes per code point and also the planes ORed together.
+
+| Cell colour | A triple-plane glyph is drawn |
+|-------------|-------------------------------|
+| Neutral (SA/SFE colour `F7`, character or field) | Each pel takes its colour from its planes at full intensity, overlapping planes adding (blue + green = turquoise), as `GddmFrameBuffer` does. Reverse video complements each plane. Underscore is drawn in white. |
+| Any other colour, or no colour attribute | The planes ORed into one shape, drawn in the cell colour (as for a single-plane set). |
+
+A glyph loaded with no COLOR field (including all basic-form loads, such as the shuttle) has the same image in all three planes, so it takes the old single-plane path unchanged. The GDDM sets `E4`, `E5` and `E7` still go through `GddmFrameBuffer`, which always shows plane colours.
+
+### 10.5 Verification status
 
 | Item | Status |
 |------|--------|
 | Type 1 load and render of six sets (`shuttle1`) | Replayed through `TN3270Session` headless, and confirmed in the live emulator |
 | Character Sets Query Reply with Load PS advertised | Compiled; byte layout checked by hand against GA23-0059. Not seen on the wire against a host. |
 | Type 3, extended header and SDPP skipping, CLEAR | Implemented; no capture exercises them |
-| Colour planes | Not implemented; no colour capture available to test |
+| Colour planes (COLOR field, neutral F7) | Implemented (section 10.4). Checked headless against the mandrill, not against a live triple-plane host |

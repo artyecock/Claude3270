@@ -830,10 +830,34 @@ public class TerminalPanel extends JPanel implements Scrollable {
 						int argb = fg.getRGB() | 0xFF000000;
 						int gw = Math.min(lssGW, glyph.getWidth());
 						int gh = Math.min(lssGH, glyph.getHeight());
-						for (int gy = 0; gy < gh; gy++)
-							for (int gx = 0; gx < gw; gx++)
-								if ((glyph.getRGB(gx, gy) >>> 24) != 0)
-									lssImg.setRGB(col * lssGW + gx, row * lssGH + gy, argb);
+						// A triple-plane glyph shown in neutral (F7) takes each pel's colour from its
+						// planes
+						// (GA33-3056-0 ch.7); in any other colour it is the planes ORed, drawn in fg
+						// below.
+						java.awt.image.BufferedImage[] planes = null;
+						if (!isPosSelected(pos)) {
+							int effColor = extColors[pos] & 0xFF;
+							if (effColor == 0 && fieldStart >= 0)
+								effColor = extColors[fieldStart] & 0xFF;
+							if (effColor == 7)
+								planes = symbolSetRegistry.planeGlyphs(cs, codePoint);
+						}
+						if (planes != null) {
+							int dark = getBackground().getRGB() | 0xFF000000;
+							for (int gy = 0; gy < gh; gy++)
+								for (int gx = 0; gx < gw; gx++) {
+									int rgb = SymbolSetRegistry.planeRgb(planes, gx, gy, reverse);
+									if (rgb != 0)
+										lssImg.setRGB(col * lssGW + gx, row * lssGH + gy, 0xFF000000 | rgb);
+									else if (reverse)
+										lssImg.setRGB(col * lssGW + gx, row * lssGH + gy, dark);
+								}
+						} else {
+							for (int gy = 0; gy < gh; gy++)
+								for (int gx = 0; gx < gw; gx++)
+									if ((glyph.getRGB(gx, gy) >>> 24) != 0)
+										lssImg.setRGB(col * lssGW + gx, row * lssGH + gy, argb);
+						}
 						if (overscoreControl)
 							g2d.fillRect(x, y + 1, charWidth, 1);
 						if (underscore && !isHidden)
@@ -900,16 +924,25 @@ public class TerminalPanel extends JPanel implements Scrollable {
 				g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
 						RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
 		}
-//temp
-// TEMPORARY: Inspect loaded symbol sets.
-if (symbolSetRegistry != null) {
-    symbolSetRegistry.dumpLoadedSets();
-}
-//temp
+
 		// Native 3179-G Graphic Picture overlay.
 		BufferedImage graphicImage = graphicPictureImage;
 
-		g2d.drawImage(graphicImage, marginLeft, marginTop, cols * charWidth, rows * charHeight, null);
+		if (graphicImage != null) {
+			int destWidth = cols * charWidth;
+			int destHeight = rows * charHeight;
+
+			double imageScale = Math.min((double) destWidth / graphicImage.getWidth(),
+					(double) destHeight / graphicImage.getHeight());
+
+			int drawWidth = (int) Math.round(graphicImage.getWidth() * imageScale);
+			int drawHeight = (int) Math.round(graphicImage.getHeight() * imageScale);
+
+			int drawX = marginLeft + (destWidth - drawWidth) / 2;
+			int drawY = marginTop + (destHeight - drawHeight) / 2;
+
+			g2d.drawImage(graphicImage, drawX, drawY, drawWidth, drawHeight, null);
+		}
 
 		// 5. DRAW CURSOR & CROSSHAIR
 		if (!screenModel.isKeyboardLocked() && hasFocus()) {
